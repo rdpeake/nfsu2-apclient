@@ -13,6 +13,10 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 # shellcheck disable=SC2086
 "$HOSTCXX" $HOST_FLAGS \
+    tests/test_main.cpp src/career/unlock_file.cpp src/core/fixed_text.cpp -o "$OUT/apclient_tests"
+"$OUT/apclient_tests" tests/vectors
+# shellcheck disable=SC2086
+"$HOSTCXX" $HOST_FLAGS \
     tests/test_client.cpp \
     src/core/fixed_text.cpp \
     -o "$OUT/apclient_client_tests"

@@ -1,0 +1,303 @@
+/*
+ * test_main.cpp - host tests for the client's pure code, built with the native
+ * compiler (not mingw): crc32_add and the .APUNLOCK parser, against vectors
+ * generated from the apworld's own Python (tests/gen_vectors.py); the log
+ * ring.
+ *
+ *   tests/run.sh
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <string_view>
+
+#include "career/unlock_file.h"
+#include "core/log.h"
+#include "core/log_ring.h"
+
+static int g_fail, g_pass;
+static char g_dir[512];
+
+#define CHECK(cond, ...)                                \
+    do {                                                \
+        if (cond) g_pass++;                             \
+        else {                                          \
+            g_fail++;                                   \
+            printf("FAIL %s:%d: ", __FILE__, __LINE__); \
+            printf(__VA_ARGS__);                        \
+            printf("\n");                               \
+        }                                               \
+    } while (0)
+
+/* ---- the embedding the parser expects --------------------------------- */
+static int g_quiet = 1;
+void core::log_detail::write_line(std::string_view format, std::format_args args) noexcept {
+    if (g_quiet) { return; }
+    printf("%s\n", std::vformat(format, args).c_str());
+}
+
+/* ---- helpers ------------------------------------------------------------ */
+static FILE *open_vec(const char *name, const char *mode) {
+    char p[1024];
+    FILE *f;
+    snprintf(p, sizeof p, "%s/%s", g_dir, name);
+    f = fopen(p, mode);
+    if (!f) {
+        printf("FAIL cannot open %s\n", p);
+        g_fail++;
+    }
+    return f;
+}
+
+static unsigned char *read_bin(const char *name, unsigned *n) {
+    static unsigned char buf[career::unlock_file_max_bytes];
+    FILE *f = open_vec(name, "rb");
+    if (!f) {
+        *n = 0;
+        return buf;
+    }
+    *n = static_cast<unsigned>(fread(buf, 1, sizeof buf, f));
+    fclose(f);
+    return buf;
+}
+
+static int hexbytes(const char *h, unsigned char *out) {
+    int n = 0;
+    if (!strcmp(h, "-")) { return 0; }
+    while (h[0] && h[1]) {
+        unsigned v;
+        sscanf(h, "%2x", &v);
+        out[n++] = static_cast<unsigned char>(v);
+        h += 2;
+    }
+    return n;
+}
+
+static void chomp(char *s) {
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == '\n' || s[n - 1] == '\r')) { s[--n] = 0; }
+}
+
+/* ---- crc32 -------------------------------------------------------------- */
+static void test_crc32(void) {
+    char line[2048], kind[16], a[1024], b[1024];
+    unsigned char ba[600], bb[600];
+    FILE *f = open_vec("crc32.txt", "r");
+    if (!f) { return; }
+    while (fgets(line, sizeof line, f)) {
+        unsigned want, got;
+        if (sscanf(line, "%15s", kind) != 1) { continue; }
+        if (!strcmp(kind, "one")) {
+            int n;
+            sscanf(line, "%*s %1023s %x", a, &want);
+            n = hexbytes(a, ba);
+            got = career::crc32_add(
+                0, std::span<const unsigned char>(ba, static_cast<std::size_t>(n)));
+            CHECK(got == want, "crc32(%s) = %08x, want %08x", a, got, want);
+        }
+        else if (!strcmp(kind, "chain")) {
+            int na, nb;
+            sscanf(line, "%*s %1023s %1023s %x", a, b, &want);
+            na = hexbytes(a, ba);
+            nb = hexbytes(b, bb);
+            got = career::crc32_add(
+                career::crc32_add(0,
+                                  std::span<const unsigned char>(ba, static_cast<std::size_t>(na))),
+                std::span<const unsigned char>(bb, static_cast<std::size_t>(nb)));
+            CHECK(got == want, "chained crc32 = %08x, want %08x", got, want);
+        }
+    }
+    fclose(f);
+}
+
+/* ---- .APUNLOCK --------------------------------------------------------- */
+static void test_apunlock(const char *base) {
+    char name[256], line[512], kind[32];
+    unsigned n;
+    unsigned char *buf;
+    FILE *f;
+    int ok, want_ok = -1, row = 0, lbl = 0, i;
+    unsigned crc = 0;
+
+    static career::unlock_file file;
+    snprintf(name, sizeof name, "%s.bin", base);
+    buf = read_bin(name, &n);
+    const std::expected<void, career::unlock_refusal> parsed =
+        career::parse_unlock_file(name, std::span<const unsigned char>(buf, n), file);
+    ok = parsed.has_value();
+    const char *why = parsed ? "" : parsed.error().c_str();
+
+    snprintf(name, sizeof name, "%s.expect", base);
+    f = open_vec(name, "r");
+    if (!f) { return; }
+    while (fgets(line, sizeof line, f)) {
+        int a, b, c, d, e;
+        unsigned x;
+        chomp(line);
+        if (sscanf(line, "%31s", kind) != 1) { continue; }
+        if (!strcmp(kind, "ok")) {
+            sscanf(line, "%*s %d", &want_ok);
+            CHECK(ok == want_ok, "%s: parse returned %d, want %d (%s)", base, ok, want_ok, why);
+            if (!ok) { CHECK(file.gated_count == 0, "%s: refused but rows remain", base); }
+        }
+        else if (!strcmp(kind, "why")) {
+            const char *w = line + 4;
+            CHECK(strstr(why, w) != NULL, "%s: refusal \"%s\" lacks \"%s\"", base, why, w);
+        }
+        else if (!strcmp(kind, "rows")) {
+            sscanf(line, "%*s %d", &a);
+            CHECK(file.gated_count == a, "%s: %d rows, want %d", base, file.gated_count, a);
+        }
+        else if (!strcmp(kind, "row")) {
+            sscanf(line, "%*s %d %d", &a, &b);
+            CHECK(row < file.gated_count && file.gated[static_cast<std::size_t>(row)].race == a &&
+                      file.gated[static_cast<std::size_t>(row)].item_offset == b,
+                  "%s: row %d", base, row);
+            row++;
+        }
+        else if (!strcmp(kind, "table_crc")) {
+            sscanf(line, "%*s %x", &x);
+            CHECK(file.table_crc == x, "%s: table crc %08x, want %08x", base, file.table_crc, x);
+            crc = file.table_crc;
+        }
+        else if (!strcmp(kind, "col")) {
+            unsigned char col[4];
+            sscanf(line, "%*s %d %d %d %d %d", &a, &b, &c, &d, &e);
+            col[0] = static_cast<unsigned char>(b);
+            col[1] = static_cast<unsigned char>(c);
+            col[2] = static_cast<unsigned char>(d);
+            col[3] = static_cast<unsigned char>(e);
+            crc = career::crc32_add(crc, col);
+        }
+        else if (!strcmp(kind, "content_crc")) {
+            sscanf(line, "%*s %x", &x);
+            CHECK(crc == x, "%s: content crc %08x, want %08x (bundle.unlock_content_crc)", base,
+                  crc, x);
+        }
+        else if (!strcmp(kind, "name")) {
+            int pos = 0;
+            sscanf(line, "%*s %d %d %n", &a, &b, &pos);
+            CHECK(a >= 0 && a < static_cast<int>(career::max_races) &&
+                      file.location_offset[static_cast<std::size_t>(a)] == static_cast<unsigned>(b),
+                  "%s: record %d location %u, want %d", base, a,
+                  a >= 0 && a < static_cast<int>(career::max_races)
+                      ? file.location_offset[static_cast<std::size_t>(a)]
+                      : 0,
+                  b);
+            CHECK(file.seed_name(static_cast<unsigned>(a)) == line + pos,
+                  "%s: record %d name \"%s\", want \"%s\"", base, a,
+                  file.names[static_cast<std::size_t>(a)].c_str(), line + pos);
+        }
+        else if (!strcmp(kind, "names")) {
+            sscanf(line, "%*s %d", &a);
+            CHECK(file.named_count + file.hidden_count == a, "%s: %d names, want %d", base,
+                  file.named_count + file.hidden_count, a);
+        }
+        else if (!strcmp(kind, "labels")) {
+            sscanf(line, "%*s %d", &a);
+            CHECK(file.label_count == a, "%s: %d labels, want %d", base, file.label_count, a);
+        }
+        else if (!strcmp(kind, "label")) {
+            char want[256], got[256];
+            int pos = 0;
+            sscanf(line, "%*s %d %n", &a, &pos);
+            snprintf(want, sizeof want, "%s", line + pos);
+            const career::unlock_file::shop_label *label =
+                file.find_label(static_cast<unsigned>(a));
+            i = label ? static_cast<int>(label - file.labels.data()) : -1;
+            CHECK(i == lbl, "%s: label %d found at %d, want %d", base, a, i, lbl);
+            if (label) {
+                snprintf(got, sizeof got, "%s|%s", label->item.c_str(), label->player.c_str());
+                CHECK(!strcmp(got, want), "%s: label %d \"%s\", want \"%s\"", base, a, got, want);
+            }
+            lbl++;
+        }
+        else if (!strcmp(kind, "drawn")) {
+            int pos = 0;
+            sscanf(line, "%*s %d %n", &a, &pos);
+            CHECK(file.seed_name(static_cast<unsigned>(a)) == line + pos,
+                  "%s: record %d drawn as \"%s\", want \"%s\"", base, a,
+                  file.names[static_cast<std::size_t>(a)].c_str(), line + pos);
+        }
+    }
+    fclose(f);
+    CHECK(want_ok >= 0, "%s: no ok line", base);
+}
+
+/* ---- the log ring ----------------------------------------------------------- */
+static void test_logring(void) {
+    static char storage[16];
+    char out[64];
+    core::log_ring ring{storage};
+    std::size_t taken;
+
+    CHECK(ring.put(std::string_view("abcdef")) && ring.put(std::string_view("ghij")), "puts fit");
+    CHECK(!ring.put(std::string_view("0123456789")) && ring.take_dropped_lines() == 1,
+          "overflow drops whole line");
+    CHECK(ring.used() == 10, "used %zu", ring.used());
+    taken = ring.take({out, 3});
+    CHECK(taken == 3 && !memcmp(out, "abc", 3), "partial take");
+    /* Wraps: 7 used, 9 free. */
+    CHECK(ring.put(std::string_view("KLMNOPQRS")), "fills to capacity across the wrap");
+    CHECK(!ring.put(std::string_view("x")) && ring.take_dropped_lines() == 1, "full ring refuses");
+    CHECK(ring.take_dropped_lines() == 0, "the dropped count restarts");
+    taken = ring.take(out);
+    CHECK(taken == 16 && !memcmp(out, "defghijKLMNOPQRS", 16), "order kept across wrap");
+    CHECK(ring.used() == 0 && ring.take(out) == 0, "empty after take");
+}
+
+static void test_path_and_charset(void) {
+    char longp[300];
+    int i;
+    auto path = career::unlock_path_for_bundle("GLOBAL\\SEED_X.LZC");
+    CHECK(path && path->view() == "GLOBAL\\SEED_X.APUNLOCK", "path");
+    path = career::unlock_path_for_bundle("a.b\\GLOBALB.BUN");
+    CHECK(path && path->view() == "a.b\\GLOBALB.APUNLOCK", "last dot");
+    path = career::unlock_path_for_bundle("GLOBAL\\NODOT");
+    CHECK(!path && path.error() == career::unlock_path_problem::no_dot, "no dot");
+    for (i = 0; i < 255; i++) { longp[i] = 'x'; }
+    longp[250] = '.';
+    longp[255] = 0;
+    path = career::unlock_path_for_bundle(longp);
+    CHECK(path && path->size() == 259, "fits exactly");
+    longp[250] = 'x';
+    longp[252] = '.';
+    path = career::unlock_path_for_bundle(longp);
+    CHECK(!path && path.error() == career::unlock_path_problem::too_long, "too long");
+    /* Every byte: letters, digits and these pass; '^' and '\n' are a space; the rest is '?'. */
+    const std::string_view passes = " !\"#&'()*+,-./:;<=>?@[]_";
+    int folded = 0;
+    for (int c = 0; c < 256; c++) {
+        const bool alphanumeric =
+            (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        const bool kept =
+            alphanumeric || (c && passes.find(static_cast<char>(c)) != std::string_view::npos);
+        const bool line_break = c == '^' || c == '\n';
+        const char want = line_break ? ' ' : kept ? static_cast<char>(c) : '?';
+        if (core::drawable_char(static_cast<unsigned char>(c)) != want) { folded++; }
+    }
+    CHECK(folded == 0, "charset: %d bytes differ", folded);
+    static_assert(core::drawable_char('$') == '?' && core::drawable_char('%') == '?' &&
+                  core::drawable_char('^') == ' ');
+}
+
+int main(int argc, char **argv) {
+    static const char *files[] = {
+        "apunlock_full",     "apunlock_nolabels", "apunlock_badlabels", "apunlock_dollar",
+        "apunlock_badmagic", "apunlock_version",  "apunlock_norows",    "apunlock_truncated",
+        "apunlock_unsorted", "apunlock_noaprn",   "apunlock_aprncount", "apunlock_hiddenrow",
+    };
+    size_t i;
+    snprintf(g_dir, sizeof g_dir, "%s", argc > 1 ? argv[1] : "tests/vectors");
+    if (getenv("APU_VERBOSE")) { g_quiet = 0; }
+
+    test_crc32();
+    test_path_and_charset();
+    test_logring();
+    for (i = 0; i < sizeof files / sizeof files[0]; i++) { test_apunlock(files[i]); }
+
+    printf("%d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}
