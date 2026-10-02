@@ -1,0 +1,51 @@
+# The C++ style of the game side and the network client (clang-format 18 or later).
+#   Adapted for C: pointers bind to the name (char *a, *b), as C declarations with several declarators read; runs of
+#   #defines align their values, and macro line continuations sit after the longest line.
+#   100 columns; one statement per line; every if / for / while body in braces.  An if, a loop or a function whose
+#   body is one statement stays on one line when that line fits in 100 columns, otherwise it is split.
+#   Run: clang-format -i src/*.cpp src/*.h src/*/*.cpp src/*/*.h tests/*.cpp
+#   (not include/nfsu2.h: vendored, generated)
+#   check: clang-format --dry-run -Werror src/*.cpp src/*.h src/*/*.cpp src/*/*.h tests/*.cpp
+BasedOnStyle: LLVM
+IndentWidth: 4
+ColumnLimit: 100
+AccessModifierOffset: -4
+IndentCaseLabels: true
+PointerAlignment: Right
+AlignConsecutiveMacros: Consecutive
+AlignEscapedNewlines: Left
+NamespaceIndentation: None
+FixNamespaceComments: false
+InsertBraces: true
+# else and catch start their own line; every other brace stays attached (the LLVM values, listed in full)
+BreakBeforeBraces: Custom
+BraceWrapping:
+  AfterCaseLabel: false
+  AfterClass: false
+  AfterControlStatement: Never
+  AfterEnum: false
+  AfterExternBlock: false
+  AfterFunction: false
+  AfterNamespace: false
+  AfterStruct: false
+  AfterUnion: false
+  BeforeCatch: true
+  BeforeElse: true
+  BeforeLambdaBody: false
+  BeforeWhile: false
+  IndentBraces: false
+  SplitEmptyFunction: true
+  SplitEmptyRecord: true
+  SplitEmptyNamespace: true
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortFunctionsOnASingleLine: All
+AllowShortBlocksOnASingleLine: Always
+AllowShortLambdasOnASingleLine: All
+AllowShortCaseLabelsOnASingleLine: false
+AllowShortEnumsOnASingleLine: true
+# include order is meaningful in places (a #define such as SDL_MAIN_HANDLED before the header it configures):
+# never reordered
+SortIncludes: Never
+# a reflow joins neighbouring // lines (command lists, tables) into one paragraph: comments are laid out by hand
+ReflowComments: false

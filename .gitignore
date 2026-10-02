@@ -1,0 +1,8 @@
+# build outputs
+/.build-ap/
+*.asi
+*.o
+*.exe
+*.dll
+*.log
+__pycache__/
