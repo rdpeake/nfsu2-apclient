@@ -2,7 +2,7 @@
  * test_main.cpp - host tests for the client's pure code, built with the native
  * compiler (not mingw): crc32_add and the .APUNLOCK parser, against vectors
  * generated from the apworld's own Python (tests/gen_vectors.py); the log
- * ring.
+ * ring; the layout pass's per-record decision across a reconnect.
  *
  *   tests/run.sh
  */
@@ -15,6 +15,7 @@
 
 #include "career/unlock_file.h"
 #include "core/log.h"
+#include "career/race_layout.h"
 #include "core/log_ring.h"
 
 static int g_fail, g_pass;
@@ -226,6 +227,39 @@ static void test_apunlock(const char *base) {
     CHECK(want_ok >= 0, "%s: no ok line", base);
 }
 
+/* ---- the layout pass's per-record decision ------------------------------
+ * One gated record through a session: read at its assigned tier and parked,
+ * re-read parked, granted by its item, then read again by a second layout
+ * pass (a reconnect), which must leave the granted race alone. */
+static void test_layout_decide(void) {
+    using career::layout_action;
+    using career::layout_decide;
+    CHECK(layout_decide(3, -1, false, 6) == layout_action::park,
+          "first pass: learn the disk's 3 and park");
+    CHECK(layout_decide(6, 3, false, 6) == layout_action::parked,
+          "second pass, unapplied: already parked");
+    CHECK(layout_decide(3, 3, true, 6) == layout_action::granted,
+          "second pass, applied and at its tier: keep, do not park");
+    CHECK(layout_decide(6, 3, true, 6) == layout_action::reapply,
+          "applied but back at park: apply again");
+    CHECK(layout_decide(1, 3, true, 6) == layout_action::reapply,
+          "applied but at a foreign tier: apply again");
+    CHECK(layout_decide(6, -1, false, 6) == layout_action::stale,
+          "never seen unparked: no layout to read");
+    CHECK(layout_decide(7, -1, false, 6) == layout_action::odd &&
+              layout_decide(-1, -1, false, 6) == layout_action::odd,
+          "neither a tier nor park: not gated");
+    /* A seed that parks at 9: a record at 9 is parked, one at 6 is odd. */
+    CHECK(layout_decide(9, 2, false, 9) == layout_action::parked &&
+              layout_decide(6, 2, false, 9) == layout_action::odd,
+          "park_tier 9");
+    /* The tiers an item can restore are the stage range. */
+    CHECK(layout_decide(5, -1, false, 6) == layout_action::park &&
+              layout_decide(6, -1, false, 7) == layout_action::odd,
+          "tier 5 is the last assigned tier");
+    static_assert(layout_decide(3, -1, false, 6) == layout_action::park);
+}
+
 /* ---- the log ring ----------------------------------------------------------- */
 static void test_logring(void) {
     static char storage[16];
@@ -295,6 +329,7 @@ int main(int argc, char **argv) {
 
     test_crc32();
     test_path_and_charset();
+    test_layout_decide();
     test_logring();
     for (i = 0; i < sizeof files / sizeof files[0]; i++) { test_apunlock(files[i]); }
 

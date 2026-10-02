@@ -3,6 +3,7 @@
  */
 #include "core/path_names.h"
 #include "core/module.h"
+#include "network_thread.h"
 
 #include <string_view>
 
@@ -41,3 +42,7 @@ void core::record_module(HINSTANCE module) {
 }
 
 const core::module_identity &core::module() { return g_module; }
+
+std::string_view core::asi_folder() noexcept { return g_module.folder; }
+
+std::string_view core::game_folder() noexcept { return g_module.game_folder; }

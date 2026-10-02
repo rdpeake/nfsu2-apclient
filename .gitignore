@@ -1,3 +1,5 @@
+# fetched by ./fetch_ap_deps.sh
+/third_party
 # build outputs
 /.build-ap/
 *.asi

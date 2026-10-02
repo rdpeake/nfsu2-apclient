@@ -1,0 +1,52 @@
+diff -ru asio/include/asio/detail/winsock_init.hpp asio/include/asio/detail/winsock_init.hpp
+--- asio/include/asio/detail/winsock_init.hpp
++++ asio/include/asio/detail/winsock_init.hpp
+@@ -110,9 +110,9 @@
+ template <int Major, int Minor>
+ winsock_init_base::data winsock_init<Major, Minor>::data_;
+ 
+-// Static variable to ensure that winsock is initialised before main, and
+-// therefore before any other threads can get started.
+-static const winsock_init<>& winsock_init_instance = winsock_init<>(false);
++// nfsu2_ap: no static instance. In a DLL it would call WSAStartup under the
++// loader lock; every io_context holds a winsock_init, so Winsock starts on the
++// thread that makes the first one.
+ 
+ } // namespace detail
+ } // namespace asio
+diff -ru asio/include/asio/ssl/detail/openssl_init.hpp asio/include/asio/ssl/detail/openssl_init.hpp
+--- asio/include/asio/ssl/detail/openssl_init.hpp
++++ asio/include/asio/ssl/detail/openssl_init.hpp
+@@ -58,11 +58,6 @@
+   openssl_init()
+     : ref_(instance())
+   {
+-    using namespace std; // For memmove.
+-
+-    // Ensure openssl_init::instance_ is linked in.
+-    openssl_init* tmp = &instance_;
+-    memmove(&tmp, &tmp, sizeof(openssl_init*));
+   }
+ 
+   // Destructor.
+@@ -77,17 +72,15 @@
+        // && (OPENSSL_VERSION_NUMBER >= 0x00908000L)
+ 
+ private:
+-  // Instance to force initialisation of openssl at global scope.
+-  static openssl_init instance_;
++  // nfsu2_ap: no static instance. In a DLL it would initialise OpenSSL under
++  // the loader lock; every ssl::context holds an openssl_init, so OpenSSL is
++  // initialised on the thread that makes the first one.
+ 
+   // Reference to singleton do_init object to ensure that openssl does not get
+   // cleaned up until the last user has finished with it.
+   asio::detail::shared_ptr<do_init> ref_;
+ };
+ 
+-template <bool Do_Init>
+-openssl_init<Do_Init> openssl_init<Do_Init>::instance_;
+-
+ } // namespace detail
+ } // namespace ssl
+ } // namespace asio

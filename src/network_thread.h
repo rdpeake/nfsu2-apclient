@@ -1,0 +1,132 @@
+/*
+ * network_thread.h - the network thread (network_thread.cpp: apclientpp on its own thread) and the
+ * game side, and what each calls on the other. The network thread never touches game memory; the
+ * game side does every write, on the game thread, from the frame hook.
+ *
+ * Both kinds of translation unit include it: the game side (C++23, no exceptions) and
+ * network_thread.cpp (C++20, exceptions), so it holds only standard types that need no library code
+ * and never allocate. Every function is noexcept: an exception that reaches the seam ends the
+ * process there, before it can unwind frames built without exceptions, which would run no
+ * destructors and leave their locks held.
+ */
+#ifndef NFSU2_AP_NETWORK_THREAD_H
+#define NFSU2_AP_NETWORK_THREAD_H
+
+#include <cstddef>
+#include <optional>
+#include <span>
+#include <string_view>
+
+namespace network {
+
+/* The connection's status: every state but connected carries a reason. Its value is the guest
+ * export's (nfsu2_ap_status_text). */
+enum class status : int {
+    idle,          /* nothing has been asked for yet */
+    connecting,    /* socket opening */
+    room_info,     /* the server spoke AP; Connect sent */
+    connected,     /* slot connected and slot data accepted */
+    refused,       /* the room said no; the detail carries its words */
+    bad_slot_data, /* connected, but the slot data is unusable */
+    error,         /* socket, TLS or DNS; the detail names the layer */
+    disconnected,  /* we were connected and the socket went away */
+    disabled,      /* built without the client half (see build_ap.sh) */
+};
+
+/* The game's career stages; both sides bound arrays by it, and the game side checks it against
+ * nfsu2.h. */
+inline constexpr int career_stages = 8;
+/* Must equal the apworld's ids.scheme(); a mismatch is refused. */
+inline constexpr int id_scheme_version = 1;
+inline constexpr std::string_view id_scheme_hash = "86795670c2fc315c";
+/* Must equal the apworld's output.SLOT_DATA_VERSION; a mismatch is refused. */
+inline constexpr int slot_data_version = 3;
+
+/* The seed's slot data, flattened. network_thread.cpp refuses what it cannot convert, a zero
+ * content_crc and a foreign id scheme; launch::on_slot_data() refuses every other bad value. The
+ * race layout and the item map are on disk (unlock_file.h), bound by content_crc. Every view is
+ * borrowed for the call only. */
+struct slot_data {
+    int version = 0;
+    int park_tier = 0; /* the tier the patch hoisted races to */
+    int required_stages = 0;
+    std::string_view race_order;  /* logged */
+    std::string_view race_sanity; /* logged; nothing branches on it */
+    /* seed_hash names the seed's files (seed_paths.h); save_leaf is the per-seed save folder, one
+     * path component. */
+    std::string_view seed_hash;
+    std::string_view save_leaf;
+    unsigned content_crc = 0; /* = bundle.unlock_content_crc(); compared by the layout pass */
+    /* goals[s] = the career race that completes stage s, or -1; all -1 when stage_goals is absent
+     * (logged). */
+    std::span<const int> goals;
+    /* "auto_send": leaving a stage sends its unsent races, sponsor-race slots and win-count checks.
+     * Anything else is off, an unknown value logged; empty when absent. */
+    std::string_view stage_exit_checks;
+    /* "off", "career" (per part) or "per_car" (per part per garage slot); absent or unknown is
+     * refused. */
+    std::optional<std::string_view> perf_sanity;
+    int perf_progressive = 0; /* 1 = progressive items per category, 0 = one item per part */
+    int cash_item_amount = 0; /* cash per Cash item; 0 grants nothing */
+    /* Applied on disk by the patch; logged only. hidden_races is empty when absent. */
+    int race_payout_multiplier = 0;
+    std::string_view hidden_races;
+    /* Checked by network_thread.cpp against id_scheme_version and id_scheme_hash. */
+    int id_scheme_version = 0;
+    std::string_view id_scheme_hash;
+    long long item_base = 0;
+    long long location_base = 0;
+};
+
+/* The status detail of a build without the client half. */
+inline constexpr std::string_view client_missing_text =
+    "it was built without third_party/apclientpp, run ./fetch_ap_deps.sh and rebuild.";
+
+/* ---- defined in network_thread.cpp, called from the game side ------------------------------- */
+
+/* Starts the network thread and returns at once; false = it would not start. Calling it again
+ * restarts it with the new fields. `uri` is "host[:port]" or ws:// / wss://. Connect only (the
+ * window procedure). */
+bool start(std::string_view uri, std::string_view slot, std::string_view password) noexcept;
+/* Stops the network thread and drops the connection. Connect only, never in a frame. */
+void stop() noexcept;
+/* This binary contains the client half; false for the stub build. */
+bool available() noexcept;
+
+} // namespace network
+
+/* ---- defined on the game side, called on the network thread --------------------------------
+ * Non-blocking, no game-memory write: blocking stalls the network thread's poll loop, and an
+ * unserviced socket can lose the slot. Each function lives in the folder its namespace names. */
+
+namespace core {
+/* One already-formatted line into nfsu2_ap.log (core/log.cpp). */
+void log_line(std::string_view line) noexcept;
+/* The folder holding this .asi, without a trailing backslash; set before the network thread starts
+ * (core/module.cpp). */
+std::string_view asi_folder() noexcept;
+/* The folder holding the game's executable; empty if unknown (core/module.cpp). */
+std::string_view game_folder() noexcept;
+} // namespace core
+
+namespace launch {
+/* How far this connection's seed has got; each level implies the ones before it
+ * (launch/connection.cpp).
+ *   named     the slot data passed: the seed's settings and files are known; the files may
+ *             since have refused it
+ *   accepted  ...and the files have not refused it: the room's locations are this seed's
+ *   verified  ...and the layout pass matched the files to the room's seed: race items apply,
+ *             checks queue
+ *   sending   ...and the room is connected: the network thread sends queued checks, so another
+ *             room never receives them */
+enum class seed_level { none, named, accepted, verified, sending };
+/* The seed has reached `level` now. Any thread. */
+bool seed_reached(seed_level level) noexcept;
+/* The status, with `detail` empty for the happy states. Also from the game and window threads. */
+void on_status(network::status status, std::string_view detail) noexcept;
+void on_slot_data(const network::slot_data &slot_data) noexcept;
+/* A missing or malformed key: bad_slot_data, which does not release the launch gate. */
+void on_slot_data_error(std::string_view why) noexcept;
+} // namespace launch
+
+#endif /* NFSU2_AP_NETWORK_THREAD_H */

@@ -1,5 +1,8 @@
 /*
- * test_client.cpp - host tests for the Win32 stub the host-tested units build
+ * test_client.cpp - host tests for the pure code of launch/: a seed's file
+ * and folder names (launch/seed_paths.cpp), the refusal wording
+ * (launch/connection_refused.cpp), the slot data's value checks
+ * (launch/slot_data.cpp); and the Win32 stub the host-tested units build
  * against (tests/win32/windows.h).
  *
  *   tests/run.sh
@@ -16,6 +19,11 @@
 #include <span>
 #include <string>
 
+#include "launch/seed_paths.h"
+#include "launch/connection_refused.h"
+#include "launch/slot_data.h"
+#include "career/unlock_file.h"
+#include "lookup/timing.h"
 #include "core/bounded_queue.h"
 #include "core/exclusive_lock.h"
 #include "core/log.h"
@@ -34,10 +42,67 @@ static int g_fail, g_pass;
         }                                               \
     } while (0)
 
-/* The embedding; the last line is kept for the log tests. */
+/* The embedding unlock_file.cpp expects; the last line is kept for the log
+ * tests. */
 static std::string g_last_log_line;
 void core::log_detail::write_line(std::string_view format, std::format_args args) noexcept {
     g_last_log_line = std::vformat(format, args);
+}
+
+/* ---- seed paths ----------------------------------------------------------- */
+static void test_seed_paths(void) {
+
+    /* installer.bundle_keys: GLOBAL\GLOBALB_AP_<first 8, upper case><suffix>. */
+    std::optional<launch::bundle_path_text> path =
+        launch::seed_bundle_path("3fa9c0d1e2b4a5f6", ".LZC", 58);
+    CHECK(path && path->view() == "GLOBAL\\GLOBALB_AP_3FA9C0D1.LZC" && path->size() == 30,
+          "lzc: %s", path ? path->c_str() : "-");
+    path = launch::seed_bundle_path("3fa9c0d1e2b4a5f6", ".BUN", 58);
+    CHECK(path && path->view() == "GLOBAL\\GLOBALB_AP_3FA9C0D1.BUN", "bun: %s",
+          path ? path->c_str() : "-");
+    CHECK(!launch::seed_bundle_path("3fa9c0d", ".BUN", 58), "short hash");
+    CHECK(!launch::seed_bundle_path("3fa9c0dz11", ".BUN", 58), "non-hex");
+    CHECK(!launch::seed_bundle_path("", ".BUN", 58), "empty hash");
+    CHECK(!launch::seed_bundle_path("3fa9c0d1", ".BUN", 28), "over limit");
+    CHECK(launch::seed_bundle_path("3fa9c0d1", ".BUN", 30), "at the limit");
+    const std::optional<launch::seed_stem_text> stem = launch::seed_stem("ABCDEF0123");
+    CHECK(stem && stem->view() == "GLOBALB_AP_ABCDEF01", "stem: %s", stem ? stem->c_str() : "-");
+
+    /* output.save_leaf: "<slot folded>_<first 8>", one component. */
+    CHECK(launch::seed_leaf_ok("Alice_3fa9c0d1", 95), "plain leaf");
+    CHECK(!launch::seed_leaf_ok("", 95), "empty leaf");
+    CHECK(!launch::seed_leaf_ok("a\\b", 95) && !launch::seed_leaf_ok("a/b", 95) &&
+              !launch::seed_leaf_ok("c:x", 95) && !launch::seed_leaf_ok("a|b", 95),
+          "separators");
+    CHECK(!launch::seed_leaf_ok(".", 95) && !launch::seed_leaf_ok("..", 95) &&
+              launch::seed_leaf_ok("..a", 95),
+          "dot names");
+    CHECK(!launch::seed_leaf_ok("abcdef", 5) && launch::seed_leaf_ok("abcde", 5), "length bound");
+    CHECK(!launch::seed_leaf_ok("a\tb", 95), "control byte");
+
+    /* WidescreenFix's CustomUserFilesDirectoryInGameDir. */
+    std::optional<std::string_view> value = launch::widescreenfix_folder_value("SAVE");
+    CHECK(value && *value == "SAVE", "SAVE");
+    value = launch::widescreenfix_folder_value("  SAVE ; where saves go");
+    CHECK(value && *value == "SAVE", "comment");
+    value = launch::widescreenfix_folder_value("\"My Saves\"");
+    CHECK(value && *value == "My Saves", "quotes");
+    CHECK(!launch::widescreenfix_folder_value("0"), "0 = off");
+    CHECK(!launch::widescreenfix_folder_value(" 0 "), "0 with spaces = off");
+    CHECK(!launch::widescreenfix_folder_value("") && !launch::widescreenfix_folder_value(" ;x"),
+          "empty = off");
+    CHECK(launch::widescreenfix_folder_value("00"), "00 is a folder name");
+
+    std::optional<launch::path_text> joined = launch::path_join("C:\\Games\\NFSU2", "SAVE");
+    CHECK(joined && joined->view() == "C:\\Games\\NFSU2\\SAVE", "join");
+    joined = launch::path_join("C:\\Games\\NFSU2\\", "SAVE");
+    CHECK(joined && joined->view() == "C:\\Games\\NFSU2\\SAVE", "join trailing");
+    joined = launch::path_join("C:\\Games", "D:\\Saves");
+    CHECK(joined && joined->view() == "D:\\Saves", "join absolute");
+    const std::string longest(launch::path_text::max_length - 5, 'a');
+    joined = launch::path_join(longest, "SAVE");
+    CHECK(joined && joined->size() == launch::path_text::max_length, "join at the limit");
+    CHECK(!launch::path_join(longest, "SAVES"), "join overflow");
 }
 
 /* ---- core::fixed_text ---------------------------------------------------- */
@@ -81,6 +146,137 @@ static void test_fixed_text(void) {
     CHECK(pushed.view() == "xy" && pushed == core::fixed_text<4>("xy") &&
               !(pushed == core::fixed_text<4>("x")),
           "push_back and ==: %s", pushed.c_str());
+}
+
+static void test_refusal(void) {
+    core::fixed_text<600> out = launch::connection_refused_text("InvalidSlot", "Alice");
+    CHECK(strstr(out.c_str(), "slot \"Alice\"") && strstr(out.c_str(), "no slot by that name"),
+          "%s", out.c_str());
+    out = launch::connection_refused_text("InvalidPassword, InvalidGame", "Bob");
+    CHECK(strstr(out.c_str(), "password is wrong") && strstr(out.c_str(), "different game"), "%s",
+          out.c_str());
+    out = launch::connection_refused_text("IncompatibleVersion", "x");
+    CHECK(strstr(out.c_str(), "newer Archipelago client") != NULL, "%s", out.c_str());
+    out = launch::connection_refused_text("InvalidItemsHandling", "x");
+    CHECK(strstr(out.c_str(), "receives items") != NULL, "%s", out.c_str());
+    out = launch::connection_refused_text("SomethingNew", "x");
+    CHECK(strstr(out.c_str(), "Reason given: SomethingNew.") != NULL, "%s", out.c_str());
+    out = launch::connection_refused_text("", "x");
+    CHECK(strstr(out.c_str(), "no reason") != NULL, "%s", out.c_str());
+    out = launch::connection_refused_text(" ,InvalidGame, ", "Z\xC3\xA9");
+    CHECK(out.view() == "The room refused slot \"Z?\". That slot belongs to a different game.",
+          "%s", out.c_str());
+}
+
+/* ---- the slot data's value checks ----------------------------------------- */
+static network::slot_data slot_data_good(void) {
+    static const int goals[8] = {-1, 40, 80, -1, -1, -1, -1, -1};
+    network::slot_data sd;
+    sd.version = network::slot_data_version;
+    sd.park_tier = 6;
+    sd.required_stages = 6;
+    sd.race_order = "shuffled";
+    sd.seed_hash = "3fa9c0d1e2b4a5f6";
+    sd.save_leaf = "Alice_3fa9c0d1";
+    sd.content_crc = 0x12345678u;
+    sd.goals = goals;
+    sd.stage_exit_checks = "auto_send";
+    sd.perf_sanity = "per_car";
+    sd.perf_progressive = 2;
+    sd.cash_item_amount = 5000;
+    sd.item_base = 1000;
+    sd.location_base = 2000;
+    return sd;
+}
+
+/* seed_from_slot_data's answer, both sides kept for the checks below. */
+struct slot_parse {
+    bool ok = false;
+    launch::seed_settings seed;
+    launch::refusal_text why;
+};
+static slot_parse parse_slot_data(const network::slot_data &sd) {
+    const std::expected<launch::seed_settings, launch::refusal_text> parsed =
+        launch::seed_from_slot_data(sd);
+    return parsed ? slot_parse{true, *parsed, {}} : slot_parse{false, {}, parsed.error()};
+}
+
+static void test_slot_data(void) {
+    slot_parse p;
+    network::slot_data sd = slot_data_good();
+
+    CHECK((p = parse_slot_data(sd)).ok, "good slot data: %s", p.why.c_str());
+    CHECK(p.seed.park_tier == 6 && p.seed.required_stages == 6 &&
+              p.seed.content_crc == 0x12345678u && p.seed.item_base == 1000 &&
+              p.seed.location_base == 2000,
+          "values");
+    CHECK(p.seed.perf_on && p.seed.perf_per_car && p.seed.perf_progressive &&
+              p.seed.cash_amount == 5000 && p.seed.stage_exit_auto_send,
+          "flags");
+    CHECK(p.seed.stage_goal_race[0] == -1 && p.seed.stage_goal_race[1] == 40, "goals");
+    CHECK(p.seed.hash.view() == "3fa9c0d1e2b4a5f6" && p.seed.race_order.view() == "shuffled",
+          "strings");
+
+    CHECK(launch::acceptance_after_verdict(launch::seed_acceptance::slot_data_ok,
+                                           launch::seed_acceptance::verified) ==
+              launch::seed_acceptance::verified,
+          "verdict verifies");
+    CHECK(launch::acceptance_after_verdict(launch::seed_acceptance::slot_data_ok,
+                                           launch::seed_acceptance::refused) ==
+              launch::seed_acceptance::refused,
+          "verdict refuses");
+    CHECK(launch::acceptance_after_verdict(launch::seed_acceptance::verified,
+                                           launch::seed_acceptance::refused) ==
+              launch::seed_acceptance::refused,
+          "verified then refused");
+    CHECK(launch::acceptance_after_verdict(launch::seed_acceptance::refused,
+                                           launch::seed_acceptance::verified) ==
+              launch::seed_acceptance::refused,
+          "refused stays refused");
+    CHECK(launch::acceptance_after_verdict(launch::seed_acceptance::none,
+                                           launch::seed_acceptance::verified) ==
+              launch::seed_acceptance::none,
+          "no slot data stays none");
+    sd.version = network::slot_data_version - 1;
+    CHECK(!(p = parse_slot_data(sd)).ok && strstr(p.why.c_str(), "older than the mod"),
+          "old version: %s", p.why.c_str());
+    sd = slot_data_good();
+    sd.park_tier = 10;
+    CHECK(!(p = parse_slot_data(sd)).ok, "park tier 10");
+    sd = slot_data_good();
+    sd.location_base = 0;
+    CHECK(!(p = parse_slot_data(sd)).ok, "zero location base");
+    sd = slot_data_good();
+    sd.perf_sanity = std::nullopt;
+    CHECK(!(p = parse_slot_data(sd)).ok, "perf_sanity absent");
+    sd.perf_sanity = "per_slot";
+    CHECK(!(p = parse_slot_data(sd)).ok && strstr(p.why.c_str(), "\"per_slot\""),
+          "perf_sanity unknown: %s", p.why.c_str());
+    sd.perf_sanity = "off";
+    CHECK((p = parse_slot_data(sd)).ok && !p.seed.perf_on && !p.seed.perf_per_car, "perf off");
+    sd.perf_sanity = "career";
+    CHECK((p = parse_slot_data(sd)).ok && p.seed.perf_on && !p.seed.perf_per_car, "perf career");
+
+    /* Out of range is not refused: no goal, no Cash. */
+    sd = slot_data_good();
+    sd.required_stages = 7;
+    sd.cash_item_amount = -1;
+    sd.stage_exit_checks = "sometimes";
+    CHECK((p = parse_slot_data(sd)).ok && !p.seed.required_stages && !p.seed.cash_amount &&
+              !p.seed.stage_exit_auto_send,
+          "out of range becomes 0");
+    sd.required_stages = 0;
+    sd.goals = {};
+    sd.stage_exit_checks = {};
+    CHECK((p = parse_slot_data(sd)).ok && !p.seed.required_stages &&
+              p.seed.stage_goal_race[1] == -1 && p.seed.stage_goal_race[7] == -1,
+          "absent goals");
+    /* An unknown perf_sanity is quoted as kept: 31 characters. */
+    const std::string long_sanity(500, 'p');
+    sd.perf_sanity = long_sanity.c_str();
+    CHECK(!(p = parse_slot_data(sd)).ok &&
+              strstr(p.why.c_str(), (std::string(31, 'p') + "\" is").c_str()),
+          "kept value: %s", p.why.c_str());
 }
 
 /* ---- core: the log's format rules, the lock ------------------------------ */
@@ -151,7 +347,10 @@ static void test_win32_stub(void) {
 }
 
 int main(void) {
+    test_seed_paths();
     test_fixed_text();
+    test_refusal();
+    test_slot_data();
     test_win32_stub();
     test_core();
     printf("client: %d passed, %d failed\n", g_pass, g_fail);

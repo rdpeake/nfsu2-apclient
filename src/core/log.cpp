@@ -27,6 +27,7 @@
 #include "core/module.h"
 #include "core/unique_handle.h"
 #include "lookup/timing.h"
+#include "network_thread.h"
 
 #include <array>
 #include <atomic>
@@ -235,3 +236,5 @@ void core::retake_crash_filter() {
               reinterpret_cast<unsigned>(previous_code),
               previous ? module.file.view() : std::string_view("none"));
 }
+
+void core::log_line(std::string_view line) noexcept { core::log("{}", line); }

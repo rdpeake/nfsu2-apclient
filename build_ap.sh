@@ -2,22 +2,51 @@
 # Build nfsu2_ap.asi: a 32-bit PE DLL for retail SPEED2.EXE, cross-compiled
 # with mingw-w64.
 #
+#   ./build_ap.sh            the shipped build: TLS (wss://) via OpenSSL
+#   ./build_ap.sh --no-tls   ws:// only; needs no OpenSSL
+#
+# Run ./fetch_ap_deps.sh first. Without third_party/apclientpp the client half
+# is built as a stub that reports status::disabled and never releases the launch
+# gate, so it cannot be mistaken for a working build.
+#
 # Outputs: nfsu2_ap.asi (stripped) and nfsu2_ap.debug.dll (with symbols, for
 # resolving a crash address; named .dll so an ASI loader never loads it).
 # Object files go to .build-ap/.
 #
-# Our code builds with the strict warning set (tools/strict_warnings.sh), as errors: one warning
-# stops the build. Third-party headers (include/nfsu2.h) are system headers, so
-# the set covers our code alone.
+# Two kinds of translation unit, kept apart on purpose: src/*.cpp and src/*/*.cpp
+# are the game side (C++23, no exceptions, no RTTI) and know nothing of
+# Archipelago beyond network_thread.h; network_thread.cpp carries
+# apclientpp/asio/websocketpp, whose exceptions, RTTI and static initialisers
+# stay out of the code that runs inside a frame. The object audits after the
+# link hold that line.
 #
+# Our code builds with the strict warning set (tools/strict_warnings.sh), as errors: one warning
+# stops the build. Third-party headers (include/nfsu2.h, third_party/) are
+# system headers, so the set covers our code alone.
+#
+# network_thread.cpp is C++20, not 23: with RTTI, C++23's inline
+# std::type_info::operator== is defined twice at the link (once in
+# libstdc++.a) on this mingw-w64 GCC 13. Its websocketpp needs
+# patches/websocketpp-cxx20.patch (fetch_ap_deps.sh applies it).
+#
+# Defines for network_thread.cpp:
+#   _WEBSOCKETPP_CPP11_STL_     else websocketpp reaches for boost
+#   _WEBSOCKETPP_CPP11_THREAD_  websocketpp's C++11 thread autodetect excludes
+#                               MinGW and would fall back to boost
+#   ASIO_STANDALONE             no boost at all
+#   AP_NO_SCHEMA                no valijson: slot_data is parsed by hand
+#   NDEBUG                      no apclientpp packet dumps
 # Link: -static-libgcc -static-libstdc++ so no runtime DLL ships beside the
 # game; --exclude-all-symbols because nothing links against this DLL.
 set -e
 cd "$(dirname "$0")"
 
+TLS=1
 for a in "$@"; do
     case "$a" in
-        -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
+        --no-tls) TLS=0 ;;
+        --tls)    TLS=1 ;;
+        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
         *) echo "! unknown option: $a" >&2; exit 2 ;;
     esac
 done
@@ -29,35 +58,75 @@ OBJCOPY=${OBJCOPY:-i686-w64-mingw32-objcopy}
 command -v "$CXX" >/dev/null 2>&1 || CXX=/usr/bin/i686-w64-mingw32-g++-13-posix
 command -v "$CXX" >/dev/null 2>&1 || { echo "! no i686-w64-mingw32-g++"; exit 1; }
 
+TP=third_party
 OBJ=.build-ap
 rm -rf "$OBJ"; mkdir -p "$OBJ"
+
+SSL_FLAGS="-DWSWRAP_NO_SSL"
+SSL_LIBS=""
+if [ "$TLS" = 1 ]; then
+    [ -f "$TP/openssl-install/lib/libssl.a" ] || {
+        echo "! the TLS build needs OpenSSL: run ./fetch_ap_deps.sh (or build with --no-tls)"
+        exit 1; }
+    SSL_FLAGS="-isystem $TP/openssl-install/include"
+    SSL_LIBS="$TP/openssl-install/lib/libssl.a $TP/openssl-install/lib/libcrypto.a -lcrypt32 -lbcrypt"
+fi
+
+if [ -d "$TP/apclientpp" ]; then
+    [ -f "$TP/zlib-install/lib/libz.a" ] || {
+        echo "! websocket compression needs zlib: run ./fetch_ap_deps.sh"
+        exit 1; }
+    grep -q 'nfsu2_ap: no static instance' "$TP/asio/asio/include/asio/detail/winsock_init.hpp" || {
+        echo "! third_party/asio lacks patches/asio-no-static-init.patch:"
+        echo "  delete third_party/asio and run ./fetch_ap_deps.sh"
+        exit 1; }
+    CLIENT=1
+    CLIENT_FLAGS="-D_WEBSOCKETPP_CPP11_STL_ -D_WEBSOCKETPP_CPP11_THREAD_ $SSL_FLAGS
+                  -isystem $TP/apclientpp -isystem $TP/wswrap/include -isystem $TP
+                  -isystem $TP/asio/asio/include -isystem $TP/websocketpp -isystem $TP/zlib-install/include"
+    ZLIB_LIBS="$TP/zlib-install/lib/libz.a"
+else
+    CLIENT=0
+    CLIENT_FLAGS="-DNFSU2_AP_NO_CLIENT"
+    SSL_LIBS=""
+    ZLIB_LIBS=""
+    echo "! $TP/apclientpp is MISSING - building the client half as a STUB."
+    echo "  Run ./fetch_ap_deps.sh to get a binary that can actually connect."
+fi
 
 . tools/strict_warnings.sh
 GAME_FLAGS="-std=c++23 -fno-exceptions -fno-rtti -O2 -m32 $STRICT_WARNINGS -isystem include -Isrc"
 
 echo "=== src/*.cpp src/*/*.cpp (game side, C++ without exceptions) ==="
 for f in src/*.cpp src/*/*.cpp; do
+    [ "$f" = src/network_thread.cpp ] && continue
     # shellcheck disable=SC2086
     "$CXX" $GAME_FLAGS -c "$f" -o "$OBJ/$(basename "$f" .cpp).o"
     echo "$OBJ/$(basename "$f" .cpp).o" >> "$OBJ/game_objects.txt"
 done
 
+echo "=== src/network_thread.cpp (Archipelago side, C++) ==="
+# shellcheck disable=SC2086
+"$CXX" -std=c++20 -Os -m32 $STRICT_WARNINGS -DNDEBUG -DAP_NO_SCHEMA -DAP_NO_DEFAULT_DATA_PACKAGE_STORE \
+       -Isrc $CLIENT_FLAGS -c src/network_thread.cpp -o "$OBJ/network_thread.o"
+
 echo "=== link ==="
 # shellcheck disable=SC2086
 "$CXX" -shared -m32 -static-libgcc -static-libstdc++ -Wl,--exclude-all-symbols \
        -o nfsu2_ap.debug.dll "$OBJ"/*.o \
-       -lkernel32
+       $SSL_LIBS $ZLIB_LIBS -lkernel32 -luser32 -lgdi32 -lws2_32
 "$OBJCOPY" --strip-all nfsu2_ap.debug.dll nfsu2_ap.asi
 
 ls -l nfsu2_ap.debug.dll nfsu2_ap.asi
-echo "built nfsu2_ap.asi"
+echo "built nfsu2_ap.asi: TLS=$TLS client=$([ "$CLIENT" = 1 ] && echo present || echo STUB)"
 
 # ---- import audit -------------------------------------------------------
-# The DLL may import only system libraries and the CRT - nothing game-related.
+# The DLL may import only system libraries and the CRT - nothing game-related
+# and no networking stack beyond Winsock. ADVAPI32/CRYPT32 come with OpenSSL.
 echo
 echo "imports:"
 "$OBJDUMP" -p nfsu2_ap.asi | sed -n 's/^\tDLL Name: //p' | sort | tee "$OBJ/dlls.txt" | sed 's/^/  /'
-ALLOWED="KERNEL32.dll msvcrt.dll"
+ALLOWED="ADVAPI32.dll CRYPT32.dll GDI32.dll KERNEL32.dll USER32.dll WS2_32.dll msvcrt.dll"
 bad=0
 while read -r d; do
     case " $ALLOWED " in *" $d "*) ;; *) echo "! unexpected import: $d"; bad=1 ;; esac
@@ -97,7 +166,9 @@ FORMAT_ENGINE="__ZNKSt6locale2id5_M_idEv __ZNKSt6locale4nameB5cxx11Ev __ZNKSt6lo
     __ZSt8to_charsPcS_f __ZSt8to_charsPcS_fSt12chars_format __ZSt8to_charsPcS_fSt12chars_formati
     __ZdlPvj __Znwj"
 FORMAT_ENGINE=$(echo $FORMAT_ENGINE)
-{ xargs "$NM" --defined-only < "$OBJ/game_objects.txt"; } | awk 'NF==3 {print $3}' | sort -u \
+# The network thread's own functions (network_thread.h) are ours too.
+{ xargs "$NM" --defined-only < "$OBJ/game_objects.txt"
+  "$NM" --defined-only "$OBJ/network_thread.o" | grep ' T __ZN7network'; } | awk 'NF==3 {print $3}' | sort -u \
     > "$OBJ/game_defined.txt"
 used=0
 while read -r o; do

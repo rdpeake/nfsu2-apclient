@@ -1,0 +1,25 @@
+--- include/wswrap_websocketpp.hpp
++++ include/wswrap_websocketpp.hpp
+@@ -375,6 +375,22 @@
+             auto& conn = impl->second;
+             websocketpp::lib::error_code ec;
+             conn = client.get_connection(uri, ec);
++            #if defined WSWRAP_WITH_SSL && defined WSWRAP_WITH_SNI
++            // ---- SNI ------------------------------------------------------
++            // Set the TLS Server Name Indication extension. Without it a
++            // multi-tenant host cannot tell which certificate to present, and
++            // will either abort the handshake or serve the wrong certificate -
++            // which then fails the set_verify_mode(verify_peer) above.
++            // Symptom: "TLS handshake failed" against a host that other
++            // clients (which all set SNI) reach without trouble.
++            if constexpr (std::is_same<T, WSS_IMPL>::value) {
++                if (conn) {
++                    const std::string host = websocketpp::uri(uri).get_host();
++                    if (!host.empty())
++                        SSL_set_tlsext_host_name(conn->get_socket().native_handle(), host.c_str());
++                }
++            }
++            #endif
+             if (ec) {
+                 #ifdef __cpp_exceptions
+                 throw std::system_error(ec);

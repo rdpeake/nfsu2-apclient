@@ -1,0 +1,515 @@
+/*
+ * network_thread.cpp - the Archipelago half of nfsu2_ap.asi. It touches no
+ * game memory: it runs apclientpp on its own thread and hands what it learns
+ * to the game side through network_thread.h.
+ */
+#define _WIN32_WINNT 0x0601
+#define ASIO_STANDALONE
+#define ASIO_NO_WIN32_LEAN_AND_MEAN
+/* WSWRAP_NO_SSL comes from the build script for a --no-tls build. */
+
+#include "network_thread.h"
+#include "lookup/timing.h"
+
+#ifndef NFSU2_AP_NO_CLIENT
+
+#include <apclient.hpp>
+
+#include <windows.h>
+#include <array>
+#include <string>
+#include <list>
+#include <vector>
+#include <map>
+#include <set>
+#include <span>
+#include <thread>
+#include <atomic>
+#include <memory>
+#include <cstdio>
+
+namespace {
+
+using launch::on_slot_data_error;
+using launch::on_status;
+using launch::seed_level;
+using launch::seed_reached;
+using network::status;
+
+const char GAME_NAME[] = "Need for Speed Underground 2";
+
+__attribute__((format(printf, 1, 2))) void log_printf(const char *format, ...) {
+    char line[1024];
+    va_list arguments;
+    va_start(arguments, format);
+    vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    line[sizeof(line) - 1] = 0;
+    core::log_line(line);
+}
+
+/* ---- files, through Win32 only ------------------------------------------ */
+/* The folder holding the game's executable. */
+std::string game_dir() {
+    const std::string_view folder = core::game_folder();
+    return folder.empty() ? std::string(".") : std::string(folder);
+}
+
+std::optional<std::string> read_file(const std::string &path) {
+    HANDLE file = CreateFileA(path.c_str(), GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) { return std::nullopt; }
+    DWORD size = GetFileSize(file, NULL), got = 0;
+    std::string text;
+    bool read = size != INVALID_FILE_SIZE && size < 64u * 1024 * 1024;
+    if (read) {
+        text.resize(size);
+        read = size == 0 || (ReadFile(file, &text[0], size, &got, NULL) && got == size);
+    }
+    CloseHandle(file);
+    return read ? std::optional<std::string>(std::move(text)) : std::nullopt;
+}
+
+/* Written beside the target and moved over it, so a reader never sees half a
+ * file. */
+bool write_file(const std::string &path, const std::string &data) {
+    std::string temporary = path + ".temporary";
+    HANDLE file = CreateFileA(temporary.c_str(), GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (file == INVALID_HANDLE_VALUE) { return false; }
+    DWORD put = 0;
+    bool written = data.empty() ||
+                   (WriteFile(file, data.data(), static_cast<DWORD>(data.size()), &put, NULL) &&
+                    put == data.size());
+    CloseHandle(file);
+    if (written) {
+        written = MoveFileExA(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    }
+    if (!written) { DeleteFileA(temporary.c_str()); }
+    return written;
+}
+
+/* ---- the data package cache ----------------------------------------------
+ * <game folder>\archipelago\datapackage\<game>_<checksum>.json, one file per
+ * game and checksum. A game name or checksum is folded to a safe file name.
+ * Without a checksum (a server older than 0.3.2) nothing is cached and the
+ * package is fetched each connect. */
+class FileDataPackageStore final : public APDataPackageStore {
+public:
+    bool load(const std::string &game, const std::string &checksum, nlohmann::json &data) override {
+        if (checksum.empty()) { return false; }
+
+        const std::optional<std::string> text = read_file(path_for(game, checksum));
+        if (!text) { return false; }
+        data = nlohmann::json::parse(*text, nullptr, false);
+        if (data.is_discarded() || !data.is_object()) { return false; }
+        return true;
+    }
+    bool save(const std::string &game, const nlohmann::json &data) override {
+        std::string checksum =
+            data.is_object() ? data.value("checksum", std::string()) : std::string();
+        if (checksum.empty()) { return false; }
+        std::string root = game_dir() + "\\archipelago";
+        CreateDirectoryA(root.c_str(), NULL);
+        CreateDirectoryA((root + "\\datapackage").c_str(), NULL);
+        std::string path = path_for(game, checksum);
+        if (!write_file(path, data.dump())) {
+            log_printf("datapackage: ! not-cached error=%lu file=\"%s\"", GetLastError(),
+                       path.c_str());
+            return false;
+        }
+        log_printf("datapackage: cached file=\"%s\"", path.c_str());
+        return true;
+    }
+
+private:
+    static std::string safe(const std::string &name) {
+        std::string folded;
+        for (const char ch : name) {
+            const auto c = static_cast<unsigned char>(ch);
+            folded += (c < 0x20 || strchr("<>:\"/\\|?*", c)) ? '_' : ch;
+        }
+        return folded;
+    }
+    static std::string path_for(const std::string &game, const std::string &checksum) {
+        return game_dir() + "\\archipelago\\datapackage\\" + safe(game) + "_" + safe(checksum) +
+               ".json";
+    }
+};
+
+/* ---- the uuid ------------------------------------------------------------
+ * One per machine, kept in nfsu2_ap.uuid beside the .asi. It needs only to be
+ * unlikely to collide, so it is mixed from clocks and ids rather than drawn
+ * from a cryptographic source (which would add an import). */
+uint64_t mix64(uint64_t state) {
+    state += 0x9E3779B97F4A7C15ULL;
+    state = (state ^ (state >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    state = (state ^ (state >> 27)) * 0x94D049BB133111EBULL;
+    return state ^ (state >> 31);
+}
+
+std::string machine_uuid() {
+    std::string path = std::string(core::asi_folder()) + "\\nfsu2_ap.uuid";
+    if (const std::optional<std::string> text = read_file(path)) {
+        std::string id;
+        for (char c : *text) {
+            if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { id += c; }
+        }
+        if (id.size() == 32) { return id; }
+    }
+    LARGE_INTEGER qpc;
+    FILETIME now;
+    QueryPerformanceCounter(&qpc);
+    GetSystemTimeAsFileTime(&now);
+    const uint64_t high = mix64(static_cast<uint64_t>(qpc.QuadPart) ^
+                                (static_cast<uint64_t>(GetCurrentProcessId()) << 32));
+    const uint64_t low =
+        mix64((static_cast<uint64_t>(now.dwHighDateTime) << 32 | now.dwLowDateTime) ^
+              static_cast<uint64_t>(reinterpret_cast<uintptr_t>(&path)) ^ GetTickCount());
+    char id[33];
+    snprintf(id, sizeof(id), "%08x%08x%08x%08x", static_cast<unsigned>(high >> 32),
+             static_cast<unsigned>(high), static_cast<unsigned>(low >> 32),
+             static_cast<unsigned>(low));
+    if (!write_file(path, std::string(id) + "\r\n")) {
+        log_printf("client: ! uuid-unsaved uuid=%s file=\"%s\"", id, path.c_str());
+    }
+    return id;
+}
+
+/* ---- the client's state -------------------------------------------------
+ * Made by the first network::start(), never under the loader lock, and never
+ * destroyed: the process's end runs none of its destructors, so a thread left
+ * running cannot terminate the game, and nothing here registers with atexit. */
+struct client_state {
+    FileDataPackageStore data_package_store;
+    std::unique_ptr<APClient> ap;
+    std::thread thread;
+    std::string uri, slot, password, uuid;
+};
+
+/* Written by the first network::start(), before the client thread exists. */
+constinit client_state *g_client = nullptr;
+
+client_state &state() { return *g_client; }
+
+/* Read by any thread; constant-initialised, so they need no code at load. */
+constinit std::atomic<bool> g_run{false};
+constinit std::atomic<bool> g_started{false};
+
+/* JSON object keys are strings, so numeric keys are parsed explicitly and a
+ * non-numeric key is a reported error rather than a skipped one. `largest` is
+ * the largest value the key may hold. */
+bool key_to_int(const std::string &key, long long &out, long long largest = 0x7FFFFFFFLL) {
+    if (key.empty()) { return false; }
+
+    size_t i = 0;
+    bool negative = (key[0] == '-');
+    if (negative) { i = 1; }
+    if (i >= key.size()) { return false; }
+    long long value = 0;
+    for (; i < key.size(); i++) {
+        if (key[i] < '0' || key[i] > '9') { return false; }
+        value = value * 10 + (key[i] - '0');
+        if (value > largest) { return false; }
+    }
+    out = negative ? -value : value;
+    return true;
+}
+
+/* Converts the slot data into network::slot_data and hands it to
+ * launch::on_slot_data(). Returns false having reported why. */
+bool parse_slot_data(const nlohmann::json &fields) {
+    if (!fields.is_object()) {
+        on_slot_data_error("The slot data is not a JSON object, is this an NFSU2 slot?");
+        return false;
+    }
+
+    /* The strings are borrowed by launch::on_slot_data() for the call only. */
+    const std::string race_order = fields.value("race_order", std::string());
+    const std::string race_sanity = fields.value("race_sanity", std::string());
+    const std::string seed_hash = fields.value("seed_hash", std::string());
+    const std::string save_leaf = fields.value("save_leaf", std::string());
+    const std::string stage_exit = fields.value("stage_exit_checks", std::string());
+    const std::string hidden_races = fields.value("hidden_races", std::string());
+    const auto perf_sanity = fields.find("perf_sanity");
+    const bool has_perf_sanity = perf_sanity != fields.end() && perf_sanity->is_string();
+    const std::string perf_sanity_text =
+        has_perf_sanity ? perf_sanity->get<std::string>() : std::string();
+
+    network::slot_data slot_data;
+    slot_data.version = fields.value("version", 0);
+    slot_data.park_tier = fields.value("park_tier", 6);
+    slot_data.required_stages = fields.value("required_stages", 0);
+    slot_data.perf_progressive = fields.value("perf_progressive", 0);
+    slot_data.cash_item_amount = fields.value("cash_item_amount", 0);
+    slot_data.race_payout_multiplier = fields.value("race_payout_multiplier", 1);
+    slot_data.race_order = race_order;
+    slot_data.race_sanity = race_sanity;
+    slot_data.seed_hash = seed_hash;
+    slot_data.save_leaf = save_leaf;
+    slot_data.stage_exit_checks = stage_exit;
+    slot_data.hidden_races = hidden_races;
+    if (has_perf_sanity) { slot_data.perf_sanity = perf_sanity_text; }
+
+    auto found = fields.find("content_crc");
+    const long long crc =
+        (found != fields.end() && found->is_number_integer()) ? found->get<long long>() : 0;
+    if (crc == 0) {
+        on_slot_data_error(
+            "The slot data has no content_crc, regenerate the seed with a current apworld.");
+        return false;
+    }
+    if (crc < 0 || crc > 0xFFFFFFFFLL) {
+        char why[200];
+        snprintf(why, sizeof(why), "content_crc %lld is not a 32-bit crc32.", crc);
+        on_slot_data_error(why);
+        return false;
+    }
+    slot_data.content_crc = static_cast<unsigned>(crc);
+
+    /* stage_goals is expected; its absence is reported, not refused. */
+    std::vector<int> goals(network::career_stages, -1);
+    found = fields.find("stage_goals");
+    if (found == fields.end() || !found->is_object()) {
+        log_printf("slotdata: stage_goals-absent");
+    }
+    else {
+        for (auto goal = found->begin(); goal != found->end(); ++goal) {
+            long long stage;
+            if (!key_to_int(goal.key(), stage) || stage < 0 || stage >= network::career_stages) {
+                on_slot_data_error("stage_goals has an out-of-range key \"" + goal.key() + "\".");
+                return false;
+            }
+            if (!goal.value().is_number_integer()) {
+                on_slot_data_error("stage_goals[" + goal.key() + "] is not an integer.");
+                return false;
+            }
+            goals[static_cast<size_t>(stage)] = goal.value().get<int>();
+        }
+    }
+    slot_data.goals = goals;
+
+    found = fields.find("id_scheme");
+    if (found == fields.end() || !found->is_object()) {
+        on_slot_data_error("The slot data has no id_scheme, is this an NFSU2 slot?");
+        return false;
+    }
+    const nlohmann::json &ids = *found;
+    const int id_version = ids.value("version", -1);
+    const std::string id_hash = ids.value("hash", std::string());
+    const std::string our_hash(network::id_scheme_hash);
+    if (id_version != network::id_scheme_version) {
+        char why[300];
+        snprintf(
+            why, sizeof(why),
+            "The seed's id_scheme is version %d and this client's is %d, use the matching client.",
+            id_version, network::id_scheme_version);
+        on_slot_data_error(why);
+        return false;
+    }
+    if (id_hash != our_hash) {
+        char why[400];
+        snprintf(why, sizeof(why),
+                 "The seed's id_scheme hash %s is not this client's %s, use the matching client.",
+                 id_hash.c_str(), our_hash.c_str());
+        on_slot_data_error(why);
+        return false;
+    }
+    const auto item_base = ids.find("item_base");
+    const auto location_base = ids.find("location_base");
+    if (item_base == ids.end() || location_base == ids.end() || !item_base->is_number_integer() ||
+        !location_base->is_number_integer()) {
+        on_slot_data_error("The id_scheme has no integer item_base or location_base.");
+        return false;
+    }
+    slot_data.id_scheme_version = id_version;
+    slot_data.id_scheme_hash = id_hash;
+    slot_data.item_base = item_base->get<long long>();
+    slot_data.location_base = location_base->get<long long>();
+
+    launch::on_slot_data(slot_data);
+    return true;
+}
+
+/* Builds the APClient and wires its handlers. Returns false having reported
+ * why. Client thread only. */
+bool make_client() {
+    client_state &client = state();
+    client.ap.reset();
+    try {
+        /* The game name must match the apworld's `game` exactly or the room
+         * refuses the slot with InvalidGame. */
+        client.ap.reset(
+            new APClient(client.uuid, GAME_NAME, client.uri, "", &client.data_package_store));
+    }
+    catch (const std::exception &e) {
+        on_status(status::error, e.what());
+        return false;
+    }
+    catch (...) {
+        on_status(status::error, "The Archipelago client could not be created.");
+        return false;
+    }
+
+    client.ap->set_socket_connected_handler([] { on_status(status::connecting, "socket-open"); });
+    client.ap->set_socket_error_handler([](const std::string &e) {
+        /* The wording names the layer:
+         *   'refused'/'connect'   TCP - nothing is listening there;
+         *   'handshake'/'cert'    TLS - the socket opened, crypto failed;
+         *   'TLS handshake failed' on a --no-tls build: the wrong .asi. */
+        on_status(status::error, e);
+    });
+    client.ap->set_socket_disconnected_handler(
+        [] { on_status(status::disconnected, "The connection to the room dropped."); });
+    client.ap->set_room_info_handler([&client] {
+        on_status(status::room_info, "");
+        std::list<std::string> tags{"NFSU2"};
+        /* items_handling 0b111: remote items, remote starting inventory and
+         * our own items echoed back, so a reconnect replays the full list. */
+        client.ap->ConnectSlot(client.slot, client.password, 0b111, tags, {0, 6, 0});
+    });
+    client.ap->set_slot_refused_handler([](const std::list<std::string> &errors) {
+        /* The connection is left as it is; the window's Connect button
+         * rebuilds the client with corrected fields. */
+        std::string reasons;
+        for (const std::string &reason : errors) {
+            if (!reasons.empty()) { reasons += ", "; }
+            reasons += reason;
+        }
+        on_status(status::refused, reasons);
+    });
+    client.ap->set_slot_connected_handler([&client](const nlohmann::json &slotdata) {
+        log_printf("client: slot-connected player=%d", client.ap->get_player_number());
+        if (!parse_slot_data(slotdata)) { return; }
+        if (!seed_reached(seed_level::accepted)) {
+            /* The game side refused this room (it reported why): nothing
+             * this process sent or queued belongs to it. */
+            log_printf("client: held why=seed-refused");
+            return;
+        }
+
+        client.ap->StatusUpdate(APClient::ClientStatus::PLAYING);
+    });
+    return true;
+}
+
+void client_main() {
+    client_state &client = state();
+    WSADATA wsa;
+    int started = WSAStartup(MAKEWORD(2, 2), &wsa);
+    if (started) {
+        char text[80];
+        snprintf(text, sizeof(text), "Winsock is unavailable (WSAStartup error %d).", started);
+        on_status(status::error, text);
+        return;
+    }
+    if (client.uuid.empty()) { client.uuid = machine_uuid(); }
+    if (!make_client()) { return; }
+
+    log_printf("client: polling uri=%s slot=\"%s\"", client.uri.c_str(), client.slot.c_str());
+    int throws = 0;
+    while (g_run.load()) {
+        try {
+            client.ap->poll();
+            throws = 0;
+        }
+        catch (const std::exception &e) {
+            log_printf("client: ! poll-threw what=\"%s\"", e.what());
+            throws++;
+        }
+        catch (...) {
+            log_printf("client: ! poll-threw what=unknown");
+            throws++;
+        }
+        if (throws) {
+            /* A burst of failures rebuilds the client; fewer are retried. */
+            if (throws >= timing::throws_before_rebuild) {
+                log_printf("client: rebuild failures=%d", throws);
+                throws = 0;
+                if (!make_client()) {
+                    Sleep(timing::rebuild_fail_sleep_ms);
+                    continue;
+                }
+            }
+            Sleep(timing::retry_sleep_ms);
+            continue;
+        }
+        Sleep(timing::poll_sleep_ms);
+    }
+    client.ap.reset();
+    log_printf("client: stopped");
+}
+
+/* The thread's entry: an exception that escapes the poll loop's own catches
+ * (the uuid, the handlers' setup) ends the client, not the game. */
+void client_thread() noexcept {
+    try {
+        client_main();
+    }
+    catch (const std::exception &e) {
+        log_printf("client: ! thread-threw what=\"%s\"", e.what());
+        on_status(status::error, "The Archipelago client stopped on an internal error.");
+    }
+}
+
+} /* namespace */
+
+bool network::available() noexcept { return true; }
+
+bool network::start(std::string_view uri, std::string_view slot,
+                    std::string_view password) noexcept {
+    if (g_started.load()) {
+        /* The fields may have changed: replaced, not retried. */
+        core::log_line("client: restart why=connect");
+        stop();
+    }
+    try {
+        if (!g_client) {
+            g_client = new client_state;
+            log_printf("client: state-made thread=%lu", GetCurrentThreadId());
+        }
+        client_state &client = state();
+        client.uri = uri;
+        client.slot = slot;
+        client.password = password;
+        g_run.store(true);
+        client.thread = std::thread(client_thread);
+    }
+    catch (const std::exception &e) {
+        g_run.store(false);
+        log_printf("client: ! no-thread what=\"%s\"", e.what());
+        return false;
+    }
+    g_started.store(true);
+    return true;
+}
+
+void network::stop() noexcept {
+    g_run.store(false);
+    if (!g_started.load()) { return; }
+    client_state &client = state();
+    try {
+        if (client.thread.joinable()) { client.thread.join(); }
+    }
+    catch (const std::exception &e) {
+        /* The thread still runs and owns the client. */
+        log_printf("client: ! join-failed what=\"%s\"", e.what());
+        return;
+    }
+    client.ap.reset();
+    g_started.store(false);
+}
+
+#else /* NFSU2_AP_NO_CLIENT */
+
+/* The stub, built when third_party/apclientpp is missing so the game side
+ * still builds. It connects to nothing and says so; status::disabled never
+ * releases the launch gate. */
+bool network::available() noexcept { return false; }
+bool network::start(std::string_view, std::string_view, std::string_view) noexcept {
+    launch::on_status(status::disabled, client_missing_text);
+    return false;
+}
+void network::stop() noexcept {}
+
+#endif
