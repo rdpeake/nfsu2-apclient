@@ -37,7 +37,8 @@
 #   AP_NO_SCHEMA                no valijson: slot_data is parsed by hand
 #   NDEBUG                      no apclientpp packet dumps
 # Link: -static-libgcc -static-libstdc++ so no runtime DLL ships beside the
-# game; --exclude-all-symbols because nothing links against this DLL.
+# game; --exclude-all-symbols because nothing links against this DLL (the three
+# guest exports in frame_hook.cpp are exported explicitly with dllexport).
 set -e
 cd "$(dirname "$0")"
 
@@ -137,7 +138,17 @@ echo "import audit: ok"
 # ---- object audits ------------------------------------------------------
 # What the game side may not contain, checked on the objects:
 #   - a static initialiser: it would run under the loader lock, before DllMain;
+#   - on the frame path, in the log and in the crash filter, a heap call or an
+#     atexit registration: the crash filter runs on the faulting thread, which
+#     may hold the CRT heap's lock; a frame must not fail on a full heap;
 #   - a libstdc++ or runtime symbol outside the allowed set below.
+# The frame path is everything the frame hook calls:
+# src/frame_hook.cpp, core/, career/, settings.cpp,
+# and launch/connection.cpp, connect_window.cpp and slot_data.cpp. The rest
+# of launch/ and main.cpp run before the first frame or on their own threads.
+# Of network_thread.o, the network:: functions frame-path objects call are
+# audited through that object's own calls; Connect's network::start and
+# network::stop may be called only from the window procedure.
 echo
 bad=0
 while read -r o; do
@@ -148,10 +159,64 @@ done < "$OBJ/game_objects.txt"
 [ "$bad" = 0 ] || { echo "! static-initialiser audit FAILED"; exit 1; }
 echo "static-initialiser audit: ok (no game-side object has one)"
 
+FRAME_PATH="frame_hook settings connection connect_window slot_data $(for d in core career; do
+    for f in src/$d/*.cpp; do basename "$f" .cpp; done; done)"
+HEAP='^_?(_Znw|_Zna|malloc$|calloc$|realloc$|_?_?cxa_atexit$|atexit$|_onexit$)'
 # log.o and fixed_text.o hold std::format's engine, whose floating-point and
 # locale formatters reference operator new; checked_format.h refuses a float
-# or an L spec at compile time, so those formatters never run.
+# or an L spec at compile time, so those formatters never run. There, a heap
+# reference is allowed in a libstdc++ function only, and none of our
+# functions may call std::string.
 FORMAT_OBJECTS="log fixed_text"
+callers() { # object, symbol pattern: "<function> <symbol>" for each reference
+    "$OBJDUMP" -dr "$1" | awk '/^[0-9a-f]+ <.*>:$/ {f=$2; gsub(/[<>:]/, "", f)}
+        /^[ \t]+[0-9a-f]+: (dir32|DISP32)/ {print f, $NF}' | grep -E " $2" || true
+}
+for n in $FRAME_PATH; do
+    if [ "$n" = log ] || [ "$n" = fixed_text ]; then
+        hits=$(callers "$OBJ/$n.o" '_?(_Znw|_Zna|malloc|calloc|realloc|_?_?cxa_atexit|atexit|_onexit)' \
+            | grep -vE '^__Z+(N|NK)?St' || true)
+        strings=$(callers "$OBJ/$n.o" '__ZN.*basic_stringIc' | grep -vE '^__Z+(N|NK)?St' || true)
+        hits="$hits$strings"
+    else
+        hits=$("$NM" -u "$OBJ/$n.o" | awk '{print $2}' | grep -E "$HEAP" || true)
+    fi
+    [ -z "$hits" ] || { echo "! heap or atexit in $n.o: $hits"; bad=1; }
+done
+# "<function> <symbol>" for every call, jump and relocation in an object: a
+# call to a function of the same object has no relocation, only its target.
+references() {
+    "$OBJDUMP" -dr "$1" | awk '/^[0-9a-f]+ <.*>:$/ {f=$2; gsub(/[<>:]/, "", f); next}
+        /^[ \t]+[0-9a-f]+: (dir32|DISP32)/ {print f, $NF; next}
+        /\t(call|jmp)[ \t]+[0-9a-f]+ </ {t=$0; sub(/.*</, "", t); sub(/[+>].*/, "", t); if (t != f) print f, t}'
+}
+# object, root symbols: "<function> <symbol>" for every function of the
+# object the roots reach.
+reached_references() {
+    o=$1
+    shift
+    references "$o" | awk -v roots="$*" '{edges[$1] = edges[$1] " " $2; defined[$1] = 1}
+        END {count = split(roots, queue, " "); for (i = 1; i <= count; i++) seen[queue[i]] = 1
+             for (head = 1; head <= count; head++) {
+                 f = queue[head]; n = split(edges[f], to, " ")
+                 for (i = 1; i <= n; i++) {
+                     print f, to[i]
+                     if (defined[to[i]] && !seen[to[i]]) { seen[to[i]] = 1; queue[++count] = to[i] }
+                 }
+             }}'
+}
+CONNECT='^__ZN7network(5start|4stop)E'
+connect_calls=$(for n in $FRAME_PATH; do callers "$OBJ/$n.o" '__ZN7network(5start|4stop)E' | sed "s/^/$n.o /"; done \
+    | grep -v '^connect_window.o __ZN6launch12_GLOBAL__N_116window_procedure' || true)
+[ -z "$connect_calls" ] || { echo "! Connect's network functions called from: $connect_calls"; bad=1; }
+FRAME_NETWORK=$(for n in $FRAME_PATH; do "$NM" -u "$OBJ/$n.o" | awk '{print $2}'; done | grep '^__ZN7network' \
+    | grep -vE "$CONNECT" | sort -u)
+LOCKS='(_?pthread_mutex|__cxa_guard_acquire$|_ZNSt5mutex)'
+hits=$(reached_references "$OBJ/network_thread.o" $FRAME_NETWORK | awk '{print $2}' | sort -u \
+    | grep -E "$HEAP|$LOCKS" || true)
+[ -z "$hits" ] || { echo "! heap, atexit or mutex reached from network:: in network_thread.o: $hits"; bad=1; }
+[ "$bad" = 0 ] || { echo "! frame-path heap audit FAILED"; exit 1; }
+echo "frame-path heap audit: ok ($(echo $FRAME_PATH | wc -w) objects; network:" $FRAME_NETWORK")"
 
 # Symbols the game side may take from libstdc++: std::format's engine, in
 # $FORMAT_OBJECTS only (its locale, to_chars and string paths are reached only
@@ -166,7 +231,8 @@ FORMAT_ENGINE="__ZNKSt6locale2id5_M_idEv __ZNKSt6locale4nameB5cxx11Ev __ZNKSt6lo
     __ZSt8to_charsPcS_f __ZSt8to_charsPcS_fSt12chars_format __ZSt8to_charsPcS_fSt12chars_formati
     __ZdlPvj __Znwj"
 FORMAT_ENGINE=$(echo $FORMAT_ENGINE)
-# The network thread's own functions (network_thread.h) are ours too.
+# The network thread's own functions (network_thread.h) are ours too; the
+# heap audit above covers the ones a frame reaches.
 { xargs "$NM" --defined-only < "$OBJ/game_objects.txt"
   "$NM" --defined-only "$OBJ/network_thread.o" | grep ' T __ZN7network'; } | awk 'NF==3 {print $3}' | sort -u \
     > "$OBJ/game_defined.txt"

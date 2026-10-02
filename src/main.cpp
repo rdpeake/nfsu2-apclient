@@ -7,7 +7,8 @@
  *   hold main() until connected and the seed is on disk  launch/launch_gate.cpp,
  *                                                        launch/connect_window.cpp
  *   network thread: apclientpp, via network_thread.h     network_thread.cpp, launch/connection.cpp
- *   arm: seed files, unlock file                         launch/launch_gate.cpp
+ *   arm: seed files, unlock file, frame hook             launch/launch_gate.cpp (calls
+ *                                                        frame_hook.cpp)
  *   memory, log, fixed text: used everywhere             core/
  *   every address, id, wait and pace, with its unit      lookup/
  */
@@ -46,6 +47,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
      * happens off the loader lock. */
     if (!launch::install_gate()) {
         core::log("gate: ! not-installed");
+        launch::warn_duplicate_client_later();
         return TRUE;
     }
     if (!launch::start_window()) {

@@ -13,6 +13,11 @@ namespace {
 
 constinit settings::ini_values g_ini;
 
+/* A 0/1 key: any non-zero number is on. */
+bool read_switch(const char *file, const char *key, bool fallback) {
+    return GetPrivateProfileIntA("ap", key, fallback ? 1 : 0, file) != 0;
+}
+
 } // namespace
 
 const settings::ini_values &settings::ini() { return g_ini; }
@@ -37,6 +42,7 @@ void settings::read_ini() {
     if (GetPrivateProfileStringA("ap", "password", "", value, sizeof value, file)) {
         core::log("config: ignored key=password");
     }
+    g_ini.guest_tick = read_switch(file, "guest_tick", g_ini.guest_tick);
     for (const char *key : stale) {
         if (GetPrivateProfileStringA("ap", key, "", value, sizeof value, file)) {
             core::log("config: ignored key={}", key);

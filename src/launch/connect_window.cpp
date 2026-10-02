@@ -83,6 +83,11 @@ void show_status(HWND window) {
     const gate_report gate = read_gate_report();
     const login_fields &fields = g_window.fields;
     window_text text;
+    if (!gate.duplicate_client.empty() && !gate.released) {
+        enable_login(window, FALSE);
+        SetDlgItemTextA(window, status_label, gate.duplicate_client.c_str());
+        return;
+    }
     if (gate_decision() == gate_verdict::write_failed) {
         text.append("{}\r\n\r\n{}", not_armed_text, gate.why);
         SetDlgItemTextA(window, status_label, text.c_str());
@@ -122,6 +127,7 @@ void show_status(HWND window) {
             break;
     }
 
+    if (!gate.startup_hint.empty()) { text.append("\r\n\r\n{}", gate.startup_hint); }
     if (!status.last_event.empty()) { text.append("\r\nLast: {}", status.last_event); }
     SetDlgItemTextA(window, status_label, text.c_str());
 }

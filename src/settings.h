@@ -16,7 +16,8 @@ struct login {
 };
 
 struct ini_values {
-    login saved_login; /* what the window's fields start with */
+    login saved_login;      /* what the window's fields start with */
+    bool guest_tick = true; /* a guest may register for the frame hook */
 };
 
 /* DllMain, once. */

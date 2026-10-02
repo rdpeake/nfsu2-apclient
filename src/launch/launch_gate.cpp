@@ -11,14 +11,17 @@
  * Arming, on release, is all-or-nothing across:
  *   1. three operands the engine reads once during init: the save-folder
  *      leaf and both GLOBALB bundle names, redirected to the per-seed files;
- *   2. loading the .APUNLOCK beside the bundle.
+ *   2. loading the .APUNLOCK beside the bundle;
+ *   3. the per-frame hook, which also runs the check poll (cannot be undone,
+ *      so it goes last).
  * Any refusal reverts what was written, disconnects, and starts the game
  * unmodified with the reason on screen. Once armed, the seed's save folder
  * is prepared (seed_save_folder.cpp).
  *
  * Threads: the gate's hold loop and arming run on the game thread; Connect
  * on the window's; the seed's names arrive on the client thread before the
- * gate proceeds. The decision lock keeps Connect and the decision apart; the
+ * gate proceeds; the startup watch and the duplicate-copy message box have
+ * their own. The decision lock keeps Connect and the decision apart; the
  * names lock guards the seed's names; the report lock guards the texts the
  * window shows.
  */
@@ -27,6 +30,7 @@
 #include "launch/connection.h"
 #include "launch/seed_paths.h"
 #include "launch/seed_save_folder.h"
+#include "frame_hook.h"
 #include "network_thread.h"
 #include "career/unlock_file.h"
 #include "core/path_names.h"
@@ -42,6 +46,7 @@
 #include <expected>
 #include <atomic>
 #include <mutex>
+#include <tlhelp32.h>
 
 namespace launch {
 
@@ -93,6 +98,7 @@ struct gate_record {
     /* Held while the gate decides and while Connect replaces the client, so
      * the two never interleave. */
     exclusive_lock decision;
+    DWORD game_thread_id = 0;
 
     /* The seed's names as the slot data named them: the client thread writes
      * them under names_lock, which is held for a copy only, never across a
@@ -108,6 +114,8 @@ struct gate_record {
     exclusive_lock report_lock;
     fixed_text<300> missing;
     fixed_text<400> why;
+    fixed_text<1600> duplicate_client;
+    fixed_text<160> startup_hint;
 };
 constinit gate_record g_gate;
 
@@ -125,6 +133,11 @@ const char *operand_path(std::size_t index) {
 bool file_exists(const char *path) {
     const DWORD attributes = GetFileAttributesA(path);
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool duplicate_client_found() {
+    std::lock_guard hold(g_gate.report_lock);
+    return !g_gate.duplicate_client.empty();
 }
 
 /* The .APUNLOCK's bundle: the .LZC name when the install ships one. */
@@ -194,6 +207,7 @@ bool refuse_arming(core::format_for<Args...> format, const Args &...args) {
         std::lock_guard hold(g_gate.report_lock);
         g_gate.why.assign(format, args...);
     }
+    frame_hook::release_site("gate-refused");
     return false;
 }
 
@@ -284,10 +298,204 @@ bool arm() {
     /* Before any frame: from here the exe's statics cost no VirtualQuery. */
     core::prove_image_readable();
 
+    if (!frame_hook::install()) {
+        return refuse_arming("The per-frame hook at 0x{:08X} could not be installed.",
+                             game::frame_hook_site);
+    }
     /* Not part of arming: a failure here costs a movie, not the seed. */
     prepare_seed_folder(g_gate.checked.save_leaf.view(), g_gate.checked.stem.view(),
                         connected_slot());
     return true;
+}
+
+/* ---- a second copy of the client ---------------------------------------
+ * Two copies (say nfsu2_ap.asi and a renamed older one) both load. Whichever
+ * loads first takes the hook sites and the other declines; that the first
+ * may be a stale build is what makes a second copy unsafe. Every build
+ * exports nfsu2_ap_frame_hook_state, which is how a copy is recognised. */
+constexpr std::string_view client_file_name = "nfsu2_ap.asi";
+constexpr int copies_named_max = 4;
+
+/* Records the duplicate-client text when another copy is loaded, naming the
+ * files to remove: the copy to keep is the one called nfsu2_ap.asi, this one
+ * when none or this one is. Returns how many other copies there are. Never
+ * from DllMain: the module list is read under the loader lock. */
+int other_client_copies_find() {
+    std::array<fixed_text<MAX_PATH>, copies_named_max + 1> copies;
+    int copy_count = 1;
+    int other_count = 0;
+    int modules = 0;
+    const unique_handle snapshot(CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, 0));
+
+    if (!snapshot) {
+        log("copies: ! unreadable error={}", GetLastError());
+        return 0;
+    }
+    copies[0].assign("{}", module().file);
+    MODULEENTRY32 module;
+    module.dwSize = sizeof module;
+    if (Module32First(snapshot.get(), &module)) {
+        do {
+            modules++;
+            if (module.hModule == core::module().handle) { continue; }
+            if (!GetProcAddress(module.hModule, "nfsu2_ap_frame_hook_state")) { continue; }
+            log("copies: found path=\"{}\"", module.szExePath);
+            other_count++;
+            if (copy_count <= copies_named_max) {
+                copies[static_cast<std::size_t>(copy_count)].assign("{}", module.szExePath);
+                copy_count++;
+            }
+        } while (Module32Next(snapshot.get(), &module));
+    }
+    if (!other_count) {
+        log("copies: only modules={}", modules);
+        return 0;
+    }
+
+    int keep = 0;
+    if (!core::equals_ignoring_case(core::file_name_of(copies[0].view()), client_file_name)) {
+        for (int i = 1; i < copy_count; i++) {
+            if (core::equals_ignoring_case(
+                    core::file_name_of(copies[static_cast<std::size_t>(i)].view()),
+                    client_file_name)) {
+                keep = i;
+                break;
+            }
+        }
+    }
+    fixed_text<1600> text;
+    text.append("{} copies of the Archipelago client are loaded, delete ", other_count + 1);
+    int listed = 0;
+    for (int i = 0; i < copy_count; i++) {
+        if (i == keep) { continue; }
+        if (listed) { text.append(" and "); }
+        text.append("{}", copies[static_cast<std::size_t>(i)].view());
+        listed++;
+    }
+    if (other_count + 1 > copy_count) { text.append(" and the other copies"); }
+    text.append(", keep {} and restart the game.", copies[static_cast<std::size_t>(keep)].view());
+    {
+        std::lock_guard hold(g_gate.report_lock);
+        g_gate.duplicate_client = text;
+    }
+    log("copies: ! refused count={} keep=\"{}\"", other_count + 1,
+        copies[static_cast<std::size_t>(keep)].view());
+    return other_count;
+}
+
+DWORD WINAPI duplicate_client_message_thread(LPVOID) {
+    if (!duplicate_client_found() && !other_client_copies_find()) { return 0; }
+
+    fixed_text<1600> text;
+    {
+        std::lock_guard hold(g_gate.report_lock);
+        text = g_gate.duplicate_client;
+    }
+    MessageBoxA(nullptr, text.c_str(), window_title,
+                MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+    return 0;
+}
+
+/* ---- from release to the first frame ----------------------------------
+ * Some launches never reach the frame hook after a long login. One known way:
+ * the game window starts without focus, game::app_active stays 0 and the pump
+ * parks in GetMessageA. Until the first frame this logs, every
+ * timing::startup_watch_ms, what the game thread is doing, and once the game
+ * is not in front it flashes the game's taskbar button and tells the player. */
+
+BOOL CALLBACK note_game_window(HWND window, LPARAM found) {
+    if (GetWindow(window, GW_OWNER)) { return TRUE; }
+    *reinterpret_cast<HWND *>(found) = window;
+    return FALSE;
+}
+
+/* The game thread's own top-level window, or nullptr before it exists. */
+HWND game_window() {
+    HWND found = nullptr;
+    EnumThreadWindows(g_gate.game_thread_id, note_game_window, reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
+fixed_text<64> foreground_owner(HWND game) {
+    const HWND front = GetForegroundWindow();
+    DWORD process = 0;
+    fixed_text<64> owner;
+    if (!front) {
+        owner.append("none");
+        return owner;
+    }
+    if (front == game) {
+        owner.append("game");
+        return owner;
+    }
+    const DWORD thread = GetWindowThreadProcessId(front, &process);
+    if (process != GetCurrentProcessId()) { owner.append("pid:{}", process); }
+    else { owner.append("thread:{}", thread); }
+    return owner;
+}
+
+/* Suspends the game thread only for GetThreadContext: anything that may take
+ * a lock it holds runs after it is resumed. */
+unsigned game_thread_eip(HANDLE thread) {
+    CONTEXT context;
+    unsigned eip = 0;
+    if (!thread || SuspendThread(thread) == static_cast<DWORD>(-1)) { return 0; }
+    context.ContextFlags = CONTEXT_CONTROL;
+    if (GetThreadContext(thread, &context)) { eip = static_cast<unsigned>(context.Eip); }
+    ResumeThread(thread);
+    return eip;
+}
+
+void set_startup_hint(std::string_view hint) {
+    {
+        std::lock_guard hold(g_gate.report_lock);
+        g_gate.startup_hint.assign("{}", hint);
+    }
+    redraw_window();
+}
+
+void startup_report(HANDLE thread, unsigned since_release, bool &hinted) {
+    const HWND window = game_window();
+    const unsigned eip = game_thread_eip(thread);
+    const fixed_text<64> front = foreground_owner(window);
+    const core::code_module module = core::code_module_at(reinterpret_cast<const void *>(eip));
+    log("startup: no-frame ms={} app_active={} window={}{} front={} at=0x{:08X} module=\"{}\"",
+        since_release, core::read_u32(game::app_active),
+        window ? (IsWindowVisible(window) ? "visible" : "hidden") : "none",
+        window && IsIconic(window) ? ",minimised" : "", front, eip, module.file);
+    if (hinted || !window || GetForegroundWindow() == window) { return; }
+    FLASHWINFO flash;
+    flash.cbSize = sizeof flash;
+    flash.hwnd = window;
+    flash.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+    flash.uCount = 0;
+    flash.dwTimeout = 0;
+    FlashWindowEx(&flash);
+    set_startup_hint("The game is in the background, click it in the taskbar.");
+    hinted = true;
+
+    log("startup: hint why=background");
+}
+
+DWORD WINAPI startup_watch_thread(LPVOID) {
+    const unique_handle thread(
+        OpenThread(THREAD_GET_CONTEXT | THREAD_SUSPEND_RESUME, FALSE, g_gate.game_thread_id));
+    const unsigned released = GetTickCount();
+    unsigned next_report = released + timing::startup_watch_ms;
+    int reports = 0;
+    bool hinted = false;
+    if (!thread) { log("startup: ! no-thread-access error={}", GetLastError()); }
+    while (!frame_hook::ticks() && reports < timing::startup_watch_reports) {
+        Sleep(timing::startup_poll_ms);
+        if (static_cast<int>(GetTickCount() - next_report) < 0) { continue; }
+        startup_report(thread.get(), GetTickCount() - released, hinted);
+        next_report += timing::startup_watch_ms;
+        reports++;
+    }
+    if (frame_hook::ticks()) { log("startup: first-frame ms={}", GetTickCount() - released); }
+    else { log("startup: ! watch-ended reports={}", reports); }
+    if (hinted) { set_startup_hint(""); }
+    return 0;
 }
 
 /* A thread the gate does not wait for. */
@@ -305,14 +513,26 @@ __attribute__((force_align_arg_pointer)) void __cdecl gate_enter() {
 
     log("gate: entered at=0x{:08X} thread={} ms={} hit={}", game::main_function,
         static_cast<unsigned>(GetCurrentThreadId()), entered - module().load_tick, ++hits);
+    g_gate.game_thread_id = GetCurrentThreadId();
+    /* Every ASI is loaded by now. The window then offers only Play
+     * unmodified and Quit; without a window, a message box says it. */
+    if (other_client_copies_find()) {
+        {
+            std::lock_guard hold(g_gate.decision);
+            network::stop();
+        }
+        if (g_gate.verdict == gate_verdict::no_window) { warn_duplicate_client_later(); }
+        else { redraw_window(); }
+    }
+
     /* Decided here, off a message pump the gate does not own. A missing file
      * is looked for every timing::files_recheck_ms, so patching while the
      * window waits is enough. */
     while (g_gate.verdict == gate_verdict::none) {
         {
             std::lock_guard hold(g_gate.decision);
-            const bool seed_accepted =
-                status() == network::status::connected && seed_reached(seed_level::named);
+            const bool seed_accepted = status() == network::status::connected &&
+                                       seed_reached(seed_level::named) && !duplicate_client_found();
             if (!seed_accepted) {
                 ready = false;
                 checked = GetTickCount() - timing::files_recheck_ms;
@@ -344,6 +564,7 @@ __attribute__((force_align_arg_pointer)) void __cdecl gate_enter() {
         on_status(network::status::error, why.view());
         show_arming_failed();
     }
+    if (!gate_applies(g_gate.verdict)) { frame_hook::release_site("not-armed"); }
 
     log("gate: released ms={} verdict={} leaf={:d} bun={:d} lzc={:d}", held_ms,
         verdict_name(g_gate.verdict), g_gate.operand_states[save_folder].wrote,
@@ -365,6 +586,9 @@ __attribute__((force_align_arg_pointer)) void __cdecl gate_enter() {
     g_gate.released = true;
     redraw_window();
     core::retake_crash_filter();
+    if (gate_applies(g_gate.verdict) && !start_detached(startup_watch_thread)) {
+        log("startup: ! no-thread error={}", GetLastError());
+    }
     start_detached(save_root_report_thread);
 }
 
@@ -399,7 +623,7 @@ void launch::finish_gate(gate_verdict verdict) {
 
 launch::connect_permit::connect_permit() {
     g_gate.decision.lock();
-    held_ = g_gate.verdict == gate_verdict::none;
+    held_ = g_gate.verdict == gate_verdict::none && !duplicate_client_found();
     if (!held_) { g_gate.decision.unlock(); }
 }
 
@@ -459,6 +683,12 @@ std::expected<void, launch::refusal_text> launch::name_seed_files(std::string_vi
     return {};
 }
 
+void launch::warn_duplicate_client_later() {
+    if (!start_detached(duplicate_client_message_thread)) {
+        log("copies: ! no-thread error={}", GetLastError());
+    }
+}
+
 bool launch::gate_released() { return g_gate.released; }
 
 launch::gate_report launch::read_gate_report() {
@@ -467,6 +697,8 @@ launch::gate_report launch::read_gate_report() {
     std::lock_guard hold(g_gate.report_lock);
     report.missing = g_gate.missing;
     report.why = g_gate.why;
+    report.duplicate_client = g_gate.duplicate_client;
+    report.startup_hint = g_gate.startup_hint;
     return report;
 }
 
@@ -477,6 +709,7 @@ bool launch::install_gate() {
         g_gate.installed = core::install_prehook("gate", game::main_function, want, 7,
                                                  reinterpret_cast<void *>(gate_enter), false);
     }
+    if (!g_gate.installed) { frame_hook::release_site("gate-not-installed"); }
     return g_gate.installed;
 }
 
