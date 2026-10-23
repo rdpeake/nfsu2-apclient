@@ -4,6 +4,7 @@
  * race -> item map does not exist yet.
  */
 #include "career/received_items.h"
+#include "career/location_checks.h"
 #include "frame_hook.h"
 #include "network_thread.h"
 #include "launch/connection.h"
@@ -22,6 +23,8 @@ constinit received_item_list g_items;
 } // namespace career
 
 const career::received_item_list &career::items() { return g_items; }
+
+void career::forget_items() { g_items.clear(); }
 
 void career::on_items(std::span<const long long> item_ids, int first_index) noexcept {
     const std::size_t count = item_ids.size();

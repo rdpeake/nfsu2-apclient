@@ -8,6 +8,7 @@
 #include "launch/launch_gate.h"
 #include "frame_hook.h"
 #include "network_thread.h"
+#include "career/location_checks.h"
 #include "career/race_layout.h"
 #include "core/exclusive_lock.h"
 #include "core/log.h"
@@ -120,6 +121,7 @@ void launch::seed_layout_verdict(seed_acceptance verdict, std::string_view why) 
 
 void launch::forget_connection() {
     g_connection.acceptance = seed_acceptance::none;
+    career::forget_connection();
     g_connection.retry_count = 0;
     {
         std::lock_guard hold(g_connection.text_lock);
@@ -203,6 +205,12 @@ void launch::on_slot_data(const network::slot_data &slot_data) noexcept {
         slot_data.race_payout_multiplier, absent_if_empty(slot_data.hidden_races), seed.content_crc,
         slot_data.id_scheme_version, slot_data.id_scheme_hash, seed.item_base, seed.location_base,
         goals.empty() ? "none" : goals.c_str());
+    if (!seed.required_stages) {
+        log("slotdata: ! no-goal required_stages={} max={}", slot_data.required_stages,
+            career::playable_stages);
+        set_last_event("This seed has no goal stage, so the goal will never be sent.");
+    }
+    log("checks: held why=layout-unverified");
 
     frame_hook::owe(frame_hook::work::stage_goals);
     frame_hook::owe(frame_hook::work::race_items);

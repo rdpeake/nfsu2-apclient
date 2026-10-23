@@ -9,6 +9,7 @@
  */
 #include "frame_hook.h"
 #include "settings.h"
+#include "career/location_checks.h"
 #include "career/race_unlocks.h"
 #include "career/races.h"
 #include "career/received_items.h"
@@ -31,8 +32,11 @@ using core::log;
 
 namespace {
 
+/* stage_rebaseline starts raised (frame_hook.h). */
 constexpr bool starts_raised(work owed) {
     switch (owed) {
+        case work::stage_rebaseline:
+            return true;
         case work::layout:
         case work::race_items:
         case work::stage_goals:
@@ -42,7 +46,7 @@ constexpr bool starts_raised(work owed) {
     return false;
 }
 
-constexpr std::size_t work_kinds = std::to_underlying(work::career_refresh) + 1;
+constexpr std::size_t work_kinds = std::to_underlying(work::stage_rebaseline) + 1;
 using owed_flags = std::array<std::atomic<bool>, work_kinds>;
 
 template <std::size_t... Index> constexpr owed_flags owed_at_start(std::index_sequence<Index...>) {
@@ -76,11 +80,13 @@ ready decide_level() {
     if (!launch::seed_reached(launch::seed_level::named)) { return ready::races_bound; }
     if (!launch::seed_reached(launch::seed_level::verified)) { return ready::seed_named; }
     if (!career::career_loaded()) { return ready::seed_verified; }
-    return ready::career_loaded;
+    if (!career::stage_settled()) { return ready::career_loaded; }
+    return ready::stage_settled;
 }
 
-/* Every per-frame step. The layout pass (career::race_table_tick) runs before
- * anything that reads a race's tier or item. */
+/* Every per-frame step. Two orders matter: the layout pass
+ * (career::race_table_tick) runs before anything that reads a race's tier or
+ * item, and the check poll runs after the steps that rebuild what it reads. */
 void frame_tick_work() {
     g_hook.ticks++;
     career::race_table_tick();
@@ -88,6 +94,7 @@ void frame_tick_work() {
 
     career::apply_stage_goals();
     career::apply_item_batch();
+    if (career::check_poll_tick()) { g_hook.level = decide_level(); }
     career::career_refresh_tick();
 }
 

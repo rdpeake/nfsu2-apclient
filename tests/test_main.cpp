@@ -17,6 +17,7 @@
 #include "network_thread.h"
 #include "lookup/archipelago_ids.h"
 #include "career/unlock_file.h"
+#include "career/checks_sent.h"
 #include "core/log.h"
 #include "career/race_layout.h"
 #include "core/log_ring.h"
@@ -383,6 +384,88 @@ static void test_apunlock(const char *base) {
     CHECK(want_ok >= 0, "%s: no ok line", base);
 }
 
+/* The server's checked list arrives before the .APUNLOCK is parsed; its race
+ * locations still map once it is. */
+static void test_checked_before_parse(void) {
+    unsigned n;
+    unsigned char *buf = read_bin("apunlock_full.bin", &n);
+    static career::checks_sent checks;
+    static career::unlock_file file;
+    checks.forget();
+    checks.mark_checked_on_server(20101);
+    checks.mark_checked_on_server(20203);
+    checks.mark_checked_on_server(20203);
+    checks.mark_checked_on_server(career::no_location);
+    const unsigned marks = checks.server_marks();
+    const std::expected<void, career::unlock_refusal> parsed = career::parse_unlock_file(
+        "apunlock_full.bin", std::span<const unsigned char>(buf, n), file);
+    CHECK(parsed.has_value(), "parse: %s", parsed ? "" : parsed.error().c_str());
+    auto checked = [&](unsigned race) {
+        return race < career::max_races && checks.checked_on_server(file.location_offset[race]);
+    };
+    CHECK(checked(3) && checked(40), "races 3 and 40 checked on the server");
+    CHECK(!checked(12) && !checked(5), "races 12 and 5 not checked");
+    CHECK(!checked(7), "a sponsor race has no location of its own");
+    CHECK(!checked(career::max_races), "out of range");
+    checks.mark_checked_on_server(20203);
+    CHECK(checks.server_marks() == marks, "a repeated mark does not wake the game thread");
+    checks.mark_checked_on_server(21000);
+    CHECK(checks.server_marks() != marks && checked(12), "a new mark wakes it");
+    checks.forget();
+    CHECK(!checked(3), "forgotten on a new session");
+
+    /* The send latches: set once, forgotten on Connect. */
+    CHECK(checks.mark_race_sent(9) && !checks.mark_race_sent(9) && checks.race_sent(9),
+          "race latch");
+    CHECK(checks.mark_win_sent(2, 1, 35) && checks.wins_sent(2, 1)[34] &&
+              !checks.wins_sent(2, 0)[34],
+          "win latch");
+    CHECK(checks.mark_perf_car_sent(4, 67) && checks.perf_car_sent(4, 67) && !checks.perf_sent(67),
+          "perf latches");
+    CHECK(checks.mark_sponsor_slot_sent(7, 2) && checks.sponsor_slot_sent(7, 2), "sponsor latch");
+    checks.forget();
+    CHECK(!checks.race_sent(9) && !checks.win_sent(2, 1, 35) && !checks.perf_car_sent(4, 67) &&
+              !checks.sponsor_slot_sent(7, 2),
+          "forget clears every latch");
+
+    /* The room's list: nothing until it is listed. */
+    static career::room_locations room;
+    constexpr long long base = 1000000;
+    CHECK(!room.known(), "not known before a listing");
+    const std::array<long long, 3> listed_ids = {base + ids::win_location(3, 0, 5),
+                                                 base + ids::sponsor_slot_location(1, 0),
+                                                 base + ids::perf_part_location(4)};
+    career::room_locations::listing listed = room.replace(listed_ids, base);
+    CHECK(room.known() && room.has_win(3, 0, 5) && !room.has_win(3, 0, 6) && room.wins(3, 0)[4] &&
+              room.has_sponsor_slot(1, 0) && !room.has_sponsor_slot(1, 1),
+          "listed locations");
+    CHECK(listed.sponsor_slots == 1 && listed.wins == 1 && !listed.unchanged,
+          "a new list is written: %u sponsor slots, %u wins", listed.sponsor_slots, listed.wins);
+
+    /* A reconnect to the same room: the same set, in any order, is kept. */
+    const std::array<long long, 3> same_ids = {listed_ids[2], listed_ids[1], listed_ids[0]};
+    listed = room.replace(same_ids, base);
+    CHECK(listed.unchanged && room.known() && room.has_win(3, 0, 5), "the same set is kept");
+
+    /* One more, one fewer or one other location is a new set. */
+    const std::array<long long, 4> more_ids = {listed_ids[0], listed_ids[1],
+                                               base + ids::win_location(3, 0, 6), listed_ids[2]};
+    listed = room.replace(more_ids, base);
+    CHECK(!listed.unchanged && listed.wins == 2 && room.has_win(3, 0, 6), "a larger set is new");
+    listed = room.replace(std::span(listed_ids).first(2), base);
+    CHECK(!listed.unchanged && listed.wins == 1 && !room.has_win(3, 0, 6), "a smaller set is new");
+    const std::array<long long, 2> other_ids = {base + ids::win_location(3, 1, 5), listed_ids[1]};
+    listed = room.replace(other_ids, base);
+    CHECK(!listed.unchanged && room.has_win(3, 1, 5) && !room.has_win(3, 0, 5),
+          "another set of the same size is new");
+
+    /* After a Connect nothing is known, so even the same set is written again. */
+    room.forget();
+    CHECK(!room.known(), "forgotten on Connect");
+    listed = room.replace(other_ids, base);
+    CHECK(!listed.unchanged && room.known(), "the first listing after a Connect is written");
+}
+
 /* ---- the layout pass's per-record decision ------------------------------
  * One gated record through a session: read at its assigned tier and parked,
  * re-read parked, granted by its item, then read again by a second layout
@@ -489,6 +572,7 @@ int main(int argc, char **argv) {
     test_layout_decide();
     test_logring();
     for (i = 0; i < sizeof files / sizeof files[0]; i++) { test_apunlock(files[i]); }
+    test_checked_before_parse();
 
     printf("%d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

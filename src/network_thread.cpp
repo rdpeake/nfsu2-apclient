@@ -15,6 +15,8 @@
 
 #include <apclient.hpp>
 
+#include "core/bounded_queue.h"
+
 #include <windows.h>
 #include <array>
 #include <string>
@@ -185,8 +187,15 @@ struct client_state {
     std::unique_ptr<APClient> ap;
     std::thread thread;
     std::string uri, slot, password, uuid;
-    /* Client thread only: the next item index expected from the room. */
+    /* Client thread only: the checks taken off the game side's queue and held
+     * until the seed is sending, every location sent in this process, the next
+     * item index expected from the room, and the room's locations as the
+     * Connected packet listed them. */
+    std::array<long long, network::check_queue_capacity> checks_taken{};
+    std::set<int64_t> checks_held;
+    std::set<int64_t> checks_sent_this_process;
     int next_item_index = 0;
+    std::set<int64_t> room_locations;
 };
 
 /* Written by the first network::start(), before the client thread exists. */
@@ -194,9 +203,27 @@ constinit client_state *g_client = nullptr;
 
 client_state &state() { return *g_client; }
 
+/* Checks from the game side, taken by the client thread on every poll. */
+constinit core::bounded_queue<long long, network::check_queue_capacity> g_checks_queued;
+constinit std::atomic<bool> g_queue_full_logged{false};
+
 /* Read by any thread; constant-initialised, so they need no code at load. */
 constinit std::atomic<bool> g_run{false};
 constinit std::atomic<bool> g_started{false};
+/* `g_goal_reached` is sticky for the process; `g_goal_pending` means "not yet
+ * sent on this connection". */
+constinit std::atomic<bool> g_goal_reached{false};
+constinit std::atomic<bool> g_goal_pending{false};
+constinit std::atomic<int> g_checked_count{0}, g_location_count{0};
+
+size_t checks_queued_count() { return state().checks_held.size() + g_checks_queued.size(); }
+
+/* Client thread: the game side's queue into the held set. */
+void take_queued_checks() {
+    client_state &client = state();
+    const size_t taken = g_checks_queued.take(client.checks_taken);
+    for (size_t i = 0; i < taken; i++) { client.checks_held.insert(client.checks_taken[i]); }
+}
 
 /* JSON object keys are strings, so numeric keys are parsed explicitly and a
  * non-numeric key is a reported error rather than a skipped one. `largest` is
@@ -333,6 +360,37 @@ bool parse_slot_data(const nlohmann::json &fields) {
     return true;
 }
 
+/* The window's "checks sent checked/locations". Client thread only. Counted
+ * against the room's own locations, so a check the room does not have cannot
+ * push the first past the second. */
+void publish_counts() {
+    client_state &client = state();
+    const std::set<int64_t> &done = client.ap->get_checked_locations();
+    if (client.room_locations.empty()) {
+        g_checked_count.store(static_cast<int>(done.size()));
+        g_location_count.store(
+            static_cast<int>(done.size() + client.ap->get_missing_locations().size()));
+        return;
+    }
+    int checked = 0;
+    for (int64_t location : done) {
+        checked += static_cast<int>(client.room_locations.count(location));
+    }
+    g_checked_count.store(checked);
+    g_location_count.store(static_cast<int>(client.room_locations.size()));
+}
+
+/* Sends `locations` now. Client thread only. The server lists the new ones back
+ * in a RoomUpdate, and the location-checked handler takes them from there
+ * (make_client asks apclientpp for our own locations). */
+void send_locations(const std::set<int64_t> &locations, const char *why) {
+    client_state &client = state();
+    if (locations.empty() || !client.ap) { return; }
+    std::list<int64_t> sending(locations.begin(), locations.end());
+    log_printf("client: sending count=%lu why=%s", static_cast<unsigned long>(sending.size()), why);
+    client.ap->LocationChecks(sending);
+}
+
 /* Builds the APClient and wires its handlers. Returns false having reported
  * why. Client thread only. */
 bool make_client() {
@@ -354,6 +412,9 @@ bool make_client() {
         return false;
     }
 
+    /* A location is checked once the server lists it: Connected's list, then each RoomUpdate,
+     * which lists our own sends back. */
+    client.ap->set_receive_own_locations(true);
     client.ap->set_socket_connected_handler([] { on_status(status::connecting, "socket-open"); });
     client.ap->set_socket_error_handler([](const std::string &e) {
         /* The wording names the layer:
@@ -387,11 +448,42 @@ bool make_client() {
         if (!seed_reached(seed_level::accepted)) {
             /* The game side refused this room (it reported why): nothing
              * this process sent or queued belongs to it. */
-            log_printf("client: held why=seed-refused");
+            log_printf("client: held why=seed-refused queued=%lu",
+                       static_cast<unsigned long>(checks_queued_count()));
             return;
         }
 
+        /* apclientpp fills its checked set from Connected before this runs. */
+        std::set<int64_t> done = client.ap->get_checked_locations();
+        {
+            std::set<int64_t> all = client.ap->get_missing_locations();
+            all.insert(done.begin(), done.end());
+            client.room_locations = all;
+            const std::vector<long long> ids(all.begin(), all.end());
+            career::on_room_locations(ids);
+        }
+        publish_counts();
+
+        /* Checks this process sent that the server lacks: the first send may
+         * have died with the socket. */
+        {
+            size_t requeued = 0;
+            for (int64_t location : client.checks_sent_this_process) {
+                if (!done.count(location) && client.checks_held.insert(location).second) {
+                    requeued++;
+                }
+            }
+            log_printf("client: requeued count=%lu", static_cast<unsigned long>(requeued));
+        }
+
         client.ap->StatusUpdate(APClient::ClientStatus::PLAYING);
+        /* The room may be fresh, or the first send died with the socket. */
+        if (g_goal_reached.load()) { g_goal_pending.store(true); }
+    });
+    client.ap->set_location_checked_handler([](const std::list<int64_t> &locations) {
+        const std::vector<long long> ids(locations.begin(), locations.end());
+        if (!ids.empty()) { career::on_checked_locations(ids); }
+        publish_counts();
     });
     client.ap->set_items_received_handler([&client](const std::list<APClient::NetworkItem> &items) {
         std::vector<long long> ids;
@@ -405,9 +497,13 @@ bool make_client() {
         log_printf("client: items count=%lu index=%d", static_cast<unsigned long>(ids.size()),
                    first);
         if (first > client.next_item_index) {
-            /* Items were missed: ask for the whole list again. */
+            /* Items were missed: ask for the whole list again, and re-send
+             * every check in case ours were missed too. */
             log_printf("client: ! item-gap index=%d expected=%d", first, client.next_item_index);
             client.ap->Sync();
+            if (seed_reached(seed_level::sending)) {
+                send_locations(client.checks_sent_this_process, "item-gap");
+            }
         }
         if (first == 0) { client.next_item_index = 0; }
         if (first >= 0 && first + static_cast<int>(ids.size()) > client.next_item_index) {
@@ -435,6 +531,23 @@ void client_main() {
     int throws = 0;
     while (g_run.load()) {
         try {
+            /* Every outgoing check is sent from this thread, immediately
+             * before poll(): apclientpp's connection is not safe to use from
+             * two threads, so other threads only queue. */
+            const bool room_is_ours = client.ap->get_state() == APClient::State::SLOT_CONNECTED &&
+                                      seed_reached(seed_level::sending);
+            take_queued_checks();
+            if (room_is_ours && !client.checks_held.empty()) {
+                std::set<int64_t> outgoing;
+                outgoing.swap(client.checks_held);
+                client.checks_sent_this_process.insert(outgoing.begin(), outgoing.end());
+                send_locations(outgoing, "queued");
+            }
+            if (g_goal_pending.load() && room_is_ours) {
+                g_goal_pending.store(false);
+                log_printf("client: sending goal status=30");
+                client.ap->StatusUpdate(APClient::ClientStatus::GOAL);
+            }
             client.ap->poll();
             throws = 0;
         }
@@ -497,6 +610,12 @@ bool network::start(std::string_view uri, std::string_view slot,
         client.uri = uri;
         client.slot = slot;
         client.password = password;
+        client.checks_sent_this_process.clear();
+        client.room_locations.clear();
+        client.checks_held.clear();
+        g_checks_queued.clear();
+        g_checked_count.store(0);
+        g_location_count.store(0);
         g_run.store(true);
         client.thread = std::thread(client_thread);
     }
@@ -507,6 +626,25 @@ bool network::start(std::string_view uri, std::string_view slot,
     }
     g_started.store(true);
     return true;
+}
+
+bool network::queue_checks(std::span<const long long> location_ids) noexcept {
+    if (location_ids.empty()) { return true; }
+    if (g_checks_queued.push(location_ids)) {
+        g_queue_full_logged.store(false);
+        return true;
+    }
+
+    if (!g_queue_full_logged.exchange(true)) {
+        log_printf("client: ! queue-full capacity=%d count=%d",
+                   static_cast<int>(check_queue_capacity), static_cast<int>(location_ids.size()));
+    }
+    return false;
+}
+
+void network::queue_goal() noexcept {
+    g_goal_reached.store(true);
+    g_goal_pending.store(true);
 }
 
 void network::stop() noexcept {
@@ -525,6 +663,13 @@ void network::stop() noexcept {
     g_started.store(false);
 }
 
+network::check_counts network::counts() noexcept {
+    check_counts counts;
+    counts.checked = g_checked_count.load();
+    counts.locations = g_location_count.load();
+    return counts;
+}
+
 #else /* NFSU2_AP_NO_CLIENT */
 
 /* The stub, built when third_party/apclientpp is missing so the game side
@@ -535,6 +680,9 @@ bool network::start(std::string_view, std::string_view, std::string_view) noexce
     launch::on_status(status::disabled, client_missing_text);
     return false;
 }
+bool network::queue_checks(std::span<const long long>) noexcept { return false; }
+void network::queue_goal() noexcept {}
 void network::stop() noexcept {}
+network::check_counts network::counts() noexcept { return {}; }
 
 #endif

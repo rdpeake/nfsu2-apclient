@@ -24,21 +24,25 @@ unsigned ticks();
  *   layout            slot data                           career::race_table_tick
  *   race_items        slot data, items, career reload     career::apply_item_batch
  *   stage_goals       slot data, career reload            career::apply_stage_goals
- *   career_refresh    career::apply_item_batch            career::career_refresh_tick */
-enum class work : unsigned { layout, race_items, stage_goals, career_refresh };
+ *   career_refresh    career::apply_item_batch            career::career_refresh_tick
+ *   stage_rebaseline  career reload, a profile load seen  career::check_poll_tick
+ * stage_rebaseline: the next currentStage read is a load, not an advance, so
+ * the stage-exit sweep starts over from it. stage_rebaseline starts raised. */
+enum class work : unsigned { layout, race_items, stage_goals, career_refresh, stage_rebaseline };
 void owe(work owed);
 bool owes(work owed);
 /* Lowers the flag; true when it was raised. An idle frame takes no lock. */
 bool take(work owed);
 
-/* What a frame's steps may rely on, decided after the race table's tick; each level implies the
- * ones before it.
+/* What a frame's steps may rely on, decided after the race table's tick and again after the check
+ * poll (the step that settles the career's stage); each level implies the ones before it.
  *   races_bound    the engine has bound the career race table and it is readable
  *   seed_named     ...and this connection's slot data passed (launch::seed_level::named)
  *   seed_verified  ...and the layout pass matched the files to the room's seed: race items
- *                  apply
- *   career_loaded  ...and a profile's career is in place (its progression log has entries) */
-enum class ready { nothing, races_bound, seed_named, seed_verified, career_loaded };
+ *                  apply, checks queue
+ *   career_loaded  ...and a profile's career is in place (its progression log has entries)
+ *   stage_settled  ...and the career's stage has held since the load */
+enum class ready { nothing, races_bound, seed_named, seed_verified, career_loaded, stage_settled };
 /* This frame has reached `level`. Game thread. */
 bool reached(ready level);
 

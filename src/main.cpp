@@ -11,10 +11,13 @@
  *                                                        frame_hook.cpp)
  *   every frame, on the game thread: owed work, in order frame_hook.cpp
  *   items: race unlocks                                  career/
+ *   checks: races polled each timing::check_poll_ms; the career/location_checks.cpp
+ *           network thread sends
  *   memory, log, fixed text: used everywhere             core/
  *   every address, id, wait and pace, with its unit      lookup/
  */
 #include "settings.h"
+#include "career/location_checks.h"
 #include "launch/launch_gate.h"
 #include "core/log.h"
 #include "core/module.h"
@@ -36,6 +39,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
 
     core::record_module(inst);
     core::start_log();
+    career::forget_progression();
 
     core::log("");
     core::log("startup: loaded pid={} module=\"{}\" client={} id_scheme=v{}/{} slot_data=v{}",

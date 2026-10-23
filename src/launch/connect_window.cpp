@@ -21,6 +21,7 @@
 #include "network_thread.h"
 #include "career/race_unlocks.h"
 #include "career/received_items.h"
+#include "career/location_checks.h"
 #include "career/unlock_file.h"
 #include "core/fixed_text.h"
 #include "core/log.h"
@@ -50,6 +51,7 @@ enum control_id : int {
     host_field = 1005,
     slot_field = 1006,
     password_field = 1007,
+    details_box = 1008,
 };
 
 constexpr char not_armed_text[] =
@@ -64,6 +66,7 @@ struct login_fields {
 
 struct window_record {
     std::atomic<HWND> window{nullptr};
+    bool details = false;
     bool saved_fields = false;     /* this connection's fields are in the ini */
     bool status_panel_on = false;  /* the window has switched to the status panel */
     bool final_message_on = false; /* ...or to a final message that must not be redrawn */
@@ -73,6 +76,14 @@ constinit window_record g_window;
 
 using window_text = fixed_text<2400>;
 
+void append_details(window_text &text) {
+    const seed_settings &seed = launch::seed();
+    text.append(
+        "\r\n\r\nseed {}, order {}: {} gated races, {} applied, {} checks queued this session.\r\n",
+        seed.hash, seed.race_order, career::loaded_unlock_file().gated_count,
+        career::races_applied(), career::checks_queued());
+}
+
 void enable_login(HWND window, BOOL on) {
     EnableWindow(GetDlgItem(window, connect_button), on);
     EnableWindow(GetDlgItem(window, host_field), on);
@@ -80,7 +91,7 @@ void enable_login(HWND window, BOOL on) {
     EnableWindow(GetDlgItem(window, password_field), on);
 }
 
-/* A headline, one line of counts and the last event. */
+/* A headline, one line of counts, the last event, and the details. */
 void show_status(HWND window) {
     const status_texts status = status_text();
     const gate_report gate = read_gate_report();
@@ -132,12 +143,19 @@ void show_status(HWND window) {
 
     if (!gate.startup_hint.empty()) { text.append("\r\n\r\n{}", gate.startup_hint); }
     if (seed_reached(seed_level::named)) {
+        const network::check_counts counts = network::counts();
         text.append("\r\n\r\n");
         const int gated = career::loaded_unlock_file().gated_count;
         if (gated) { text.append("Races unlocked {}/{}    ", career::races_unlocked(), gated); }
+        if (counts.locations) {
+            text.append("Checks sent {}/{}    ", counts.checked, counts.locations);
+        }
         text.append("Items received {}", career::items().size());
     }
     if (!status.last_event.empty()) { text.append("\r\nLast: {}", status.last_event); }
+    if (g_window.details && gate.released && gate_applies(gate_decision())) {
+        append_details(text);
+    }
     SetDlgItemTextA(window, status_label, text.c_str());
 }
 
@@ -232,6 +250,11 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
                     }
                     finish_gate(gate_verdict::quit);
                     DestroyWindow(window);
+                    return 0;
+
+                case details_box:
+                    g_window.details = IsDlgButtonChecked(window, details_box) == BST_CHECKED;
+                    if (!g_window.final_message_on) { show_status(window); }
                     return 0;
             }
             break;
@@ -365,6 +388,9 @@ DWORD WINAPI launch::window_thread(LPVOID) {
                 {156, buttons_y, 150, 28}, offline_button, font);
     add_control(window, "BUTTON", "Quit", WS_TABSTOP | BS_PUSHBUTTON, 0, {316, buttons_y, 110, 28},
                 quit_button, font);
+    add_control(window, "BUTTON", "Details", WS_TABSTOP | BS_AUTOCHECKBOX, 0,
+                {446, buttons_y + 4, 120, 20}, details_box, font);
+    CheckDlgButton(window, details_box, g_window.details ? BST_CHECKED : BST_UNCHECKED);
 
     show_status(window);
     ShowWindow(window, SW_SHOW);

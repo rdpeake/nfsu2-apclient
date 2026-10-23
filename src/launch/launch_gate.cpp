@@ -32,6 +32,7 @@
 #include "launch/seed_save_folder.h"
 #include "frame_hook.h"
 #include "network_thread.h"
+#include "career/location_checks.h"
 #include "career/unlock_file.h"
 #include "core/path_names.h"
 #include "core/exclusive_lock.h"
@@ -297,6 +298,9 @@ bool arm() {
 
     /* Before any frame: from here the exe's statics cost no VirtualQuery. */
     core::prove_image_readable();
+
+    /* Before the frame hook starts the check poll. */
+    career::forget_progression();
 
     if (!frame_hook::install()) {
         return refuse_arming("The per-frame hook at 0x{:08X} could not be installed.",

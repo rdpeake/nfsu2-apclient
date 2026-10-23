@@ -15,6 +15,7 @@
  * race at its item's tier. Applying a tier twice is a no-op.
  */
 #include "career/race_unlocks.h"
+#include "career/location_checks.h"
 #include "career/race_layout.h"
 #include "career/races.h"
 #include "career/received_items.h"
@@ -267,6 +268,10 @@ void reload(unsigned base, const char *why) {
     if (launch::seed_reached(launch::seed_level::named)) { layout_pass(); }
     g_unlocks.races_applied = 0;
     g_unlocks.apply_failures = 0;
+    forget_progression();
+    /* The stage-exit sweep starts again from whatever stage it reads next,
+     * rather than reading a jump as advancing through every stage below it. */
+    frame_hook::owe(frame_hook::work::stage_rebaseline);
     frame_hook::owe(frame_hook::work::stage_goals);
     frame_hook::owe(frame_hook::work::race_items);
 

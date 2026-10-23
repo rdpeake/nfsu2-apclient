@@ -78,6 +78,18 @@ struct slot_data {
     long long location_base = 0;
 };
 
+/* The most location ids the check queue holds: more than one seed can have (the game side checks
+ * this at compile time), so a caller that queues each location once per connection never finds it
+ * full. */
+inline constexpr std::size_t check_queue_capacity = 2048;
+
+/* The window's "checks sent n/m": the server's checked and total locations for this slot; 0/0 until
+ * connected. */
+struct check_counts {
+    int checked = 0;
+    int locations = 0;
+};
+
 /* The status detail of a build without the client half. */
 inline constexpr std::string_view client_missing_text =
     "it was built without third_party/apclientpp, run ./fetch_ap_deps.sh and rebuild.";
@@ -90,6 +102,15 @@ inline constexpr std::string_view client_missing_text =
 bool start(std::string_view uri, std::string_view slot, std::string_view password) noexcept;
 /* Stops the network thread and drops the connection. Connect only, never in a frame. */
 void stop() noexcept;
+/* Queues every one of `location_ids`, or none: false when the queue is full. Sent once the seed
+ * reaches launch::seed_level::sending. Any thread; never allocates. The server ignores a
+ * duplicate. */
+bool queue_checks(std::span<const long long> location_ids) noexcept;
+/* StatusUpdate(CLIENT_GOAL), queued like a check and sent again on every later (re)connect of this
+ * process. */
+void queue_goal() noexcept;
+/* Any thread. */
+check_counts counts() noexcept;
 /* This binary contains the client half; false for the stub build. */
 bool available() noexcept;
 
@@ -134,6 +155,14 @@ namespace career {
  * `first_index` is the packet's `index` (item_list.h); -1 means the sender could not say, and
  * appends (career/received_items.cpp). */
 void on_items(std::span<const long long> item_ids, int first_index) noexcept;
+/* Locations the server has as checked (Connected, then each RoomUpdate, our own sends included).
+ * Sets the send latches; a race's latch is set on the game thread once the .APUNLOCK is loaded.
+ * Never changes the career: a new profile in the same seed sends each check again. After
+ * on_slot_data() (career/location_checks.cpp). */
+void on_checked_locations(std::span<const long long> location_ids) noexcept;
+/* Every location the room has for this slot (missing plus checked), so the stage-exit sweep
+ * touches only checks that exist. After on_slot_data() (career/location_checks.cpp). */
+void on_room_locations(std::span<const long long> location_ids) noexcept;
 } // namespace career
 
 #endif /* NFSU2_AP_NETWORK_THREAD_H */

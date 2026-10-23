@@ -13,6 +13,8 @@ using received_item_list = item_list<max_items>;
 
 /* The slot's items in the room's order. Any thread. */
 const received_item_list &items();
+/* career::forget_connection's item part. */
+void forget_items();
 
 } // namespace career
 
