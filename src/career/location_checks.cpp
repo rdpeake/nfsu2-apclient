@@ -298,9 +298,9 @@ void poll_win_counts() {
  *
  * A load (career_loaded() turning true) needs a SETTLED stage: the load init
  * zeroes currentStage before the save's value lands, and a second profile can
- * briefly show the previous one's. Nothing acts until the stage has held
- * timing::stage_settle_ms; then only a +1 step is an advance and anything
- * else is another load. */
+ * briefly show the previous one's. Nothing acts, and no Cash is paid, until
+ * the stage has held timing::stage_settle_ms; then only a +1 step is an
+ * advance and anything else is another load. */
 
 /* The goal is currentStage >= required_stages (0 = none): a cleared stage sets
  * currentStage to its tier + 1 (NFSU2_FN_SET_CURRENT_STAGE). Once per process;

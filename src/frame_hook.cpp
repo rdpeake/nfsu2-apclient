@@ -41,12 +41,13 @@ constexpr bool starts_raised(work owed) {
         case work::race_items:
         case work::stage_goals:
         case work::career_refresh:
+        case work::cash:
             return false;
     }
     return false;
 }
 
-constexpr std::size_t work_kinds = std::to_underlying(work::stage_rebaseline) + 1;
+constexpr std::size_t work_kinds = std::to_underlying(work::cash) + 1;
 using owed_flags = std::array<std::atomic<bool>, work_kinds>;
 
 template <std::size_t... Index> constexpr owed_flags owed_at_start(std::index_sequence<Index...>) {
@@ -94,6 +95,7 @@ void frame_tick_work() {
 
     career::apply_stage_goals();
     career::apply_item_batch();
+    career::cash_grant_tick();
     if (career::check_poll_tick()) { g_hook.level = decide_level(); }
     career::career_refresh_tick();
 }

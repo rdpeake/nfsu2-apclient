@@ -10,7 +10,7 @@
  *   arm: seed files, unlock file, frame hook             launch/launch_gate.cpp (calls
  *                                                        frame_hook.cpp)
  *   every frame, on the game thread: owed work, in order frame_hook.cpp
- *   items: race unlocks                                  career/
+ *   items: race unlocks, Cash                            career/
  *   checks: races polled each timing::check_poll_ms; the career/location_checks.cpp
  *           network thread sends
  *   memory, log, fixed text: used everywhere             core/

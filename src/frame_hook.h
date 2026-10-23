@@ -26,9 +26,17 @@ unsigned ticks();
  *   stage_goals       slot data, career reload            career::apply_stage_goals
  *   career_refresh    career::apply_item_batch            career::career_refresh_tick
  *   stage_rebaseline  career reload, a profile load seen  career::check_poll_tick
+ *   cash              slot data, items                    career::cash_grant_tick (recounts Cash)
  * stage_rebaseline: the next currentStage read is a load, not an advance, so
  * the stage-exit sweep starts over from it. stage_rebaseline starts raised. */
-enum class work : unsigned { layout, race_items, stage_goals, career_refresh, stage_rebaseline };
+enum class work : unsigned {
+    layout,
+    race_items,
+    stage_goals,
+    career_refresh,
+    stage_rebaseline,
+    cash
+};
 void owe(work owed);
 bool owes(work owed);
 /* Lowers the flag; true when it was raised. An idle frame takes no lock. */
@@ -41,7 +49,7 @@ bool take(work owed);
  *   seed_verified  ...and the layout pass matched the files to the room's seed: race items
  *                  apply, checks queue
  *   career_loaded  ...and a profile's career is in place (its progression log has entries)
- *   stage_settled  ...and the career's stage has held since the load */
+ *   stage_settled  ...and the career's stage has held since the load: Cash is paid */
 enum class ready { nothing, races_bound, seed_named, seed_verified, career_loaded, stage_settled };
 /* This frame has reached `level`. Game thread. */
 bool reached(ready level);

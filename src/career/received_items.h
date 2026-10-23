@@ -1,5 +1,6 @@
 /*
- * received_items.h - what the room has sent (received_items.cpp).
+ * received_items.h - what the room has sent, and Cash items
+ * (received_items.cpp).
  */
 #ifndef NFSU2_AP_RECEIVED_ITEMS_H
 #define NFSU2_AP_RECEIVED_ITEMS_H
@@ -15,6 +16,8 @@ using received_item_list = item_list<max_items>;
 const received_item_list &items();
 /* career::forget_connection's item part. */
 void forget_items();
+/* Pays the Cash items this career has not been paid for. Game thread. */
+void cash_grant_tick();
 
 } // namespace career
 

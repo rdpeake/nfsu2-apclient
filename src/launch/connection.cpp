@@ -210,10 +210,15 @@ void launch::on_slot_data(const network::slot_data &slot_data) noexcept {
             career::playable_stages);
         set_last_event("This seed has no goal stage, so the goal will never be sent.");
     }
+    if (!seed.cash_amount) {
+        log("slotdata: ! cash-item-empty");
+        set_last_event("Cash items in this seed grant nothing.");
+    }
     log("checks: held why=layout-unverified");
 
     frame_hook::owe(frame_hook::work::stage_goals);
     frame_hook::owe(frame_hook::work::race_items);
+    frame_hook::owe(frame_hook::work::cash);
     /* The tables may already be parsed (a reconnect mid-career), in which
      * case no profile load is coming to read the layout. */
     frame_hook::owe(frame_hook::work::layout);
