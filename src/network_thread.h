@@ -129,4 +129,11 @@ void on_slot_data(const network::slot_data &slot_data) noexcept;
 void on_slot_data_error(std::string_view why) noexcept;
 } // namespace launch
 
+namespace career {
+/* One ReceivedItems packet, applied together on the game thread with one career refresh.
+ * `first_index` is the packet's `index` (item_list.h); -1 means the sender could not say, and
+ * appends (career/received_items.cpp). */
+void on_items(std::span<const long long> item_ids, int first_index) noexcept;
+} // namespace career
+
 #endif /* NFSU2_AP_NETWORK_THREAD_H */

@@ -185,6 +185,8 @@ struct client_state {
     std::unique_ptr<APClient> ap;
     std::thread thread;
     std::string uri, slot, password, uuid;
+    /* Client thread only: the next item index expected from the room. */
+    int next_item_index = 0;
 };
 
 /* Written by the first network::start(), before the client thread exists. */
@@ -336,6 +338,7 @@ bool parse_slot_data(const nlohmann::json &fields) {
 bool make_client() {
     client_state &client = state();
     client.ap.reset();
+    client.next_item_index = 0;
     try {
         /* The game name must match the apworld's `game` exactly or the room
          * refuses the slot with InvalidGame. */
@@ -389,6 +392,28 @@ bool make_client() {
         }
 
         client.ap->StatusUpdate(APClient::ClientStatus::PLAYING);
+    });
+    client.ap->set_items_received_handler([&client](const std::list<APClient::NetworkItem> &items) {
+        std::vector<long long> ids;
+        ids.reserve(items.size());
+        for (const APClient::NetworkItem &item : items) {
+            ids.push_back(static_cast<long long>(item.item));
+        }
+        /* NetworkItem::index is the absolute position in the slot's item
+         * list; the game side needs the first one. */
+        const int first = items.empty() ? -1 : items.front().index;
+        log_printf("client: items count=%lu index=%d", static_cast<unsigned long>(ids.size()),
+                   first);
+        if (first > client.next_item_index) {
+            /* Items were missed: ask for the whole list again. */
+            log_printf("client: ! item-gap index=%d expected=%d", first, client.next_item_index);
+            client.ap->Sync();
+        }
+        if (first == 0) { client.next_item_index = 0; }
+        if (first >= 0 && first + static_cast<int>(ids.size()) > client.next_item_index) {
+            client.next_item_index = first + static_cast<int>(ids.size());
+        }
+        if (!ids.empty()) { career::on_items(ids, first); }
     });
     return true;
 }

@@ -6,6 +6,7 @@
 #include "launch/connection.h"
 #include "launch/connect_window.h"
 #include "launch/launch_gate.h"
+#include "frame_hook.h"
 #include "network_thread.h"
 #include "career/race_layout.h"
 #include "core/exclusive_lock.h"
@@ -203,5 +204,10 @@ void launch::on_slot_data(const network::slot_data &slot_data) noexcept {
         slot_data.id_scheme_version, slot_data.id_scheme_hash, seed.item_base, seed.location_base,
         goals.empty() ? "none" : goals.c_str());
 
+    frame_hook::owe(frame_hook::work::stage_goals);
+    frame_hook::owe(frame_hook::work::race_items);
+    /* The tables may already be parsed (a reconnect mid-career), in which
+     * case no profile load is coming to read the layout. */
+    frame_hook::owe(frame_hook::work::layout);
     on_status(network::status::connected, "");
 }

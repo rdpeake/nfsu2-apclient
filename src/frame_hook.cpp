@@ -1,6 +1,6 @@
 /*
  * frame_hook.cpp - the per-frame hook, where every game-memory write after
- * the release happens, and the guest-tick exports.
+ * the release happens, the work owed to it, and the guest-tick exports.
  *
  * A pre-hook at game::frame_hook_site (`mov eax, ds:[D3D9 device]`): once per
  * frame before Present, on the thread that owns every career structure.
@@ -9,8 +9,12 @@
  */
 #include "frame_hook.h"
 #include "settings.h"
+#include "career/race_unlocks.h"
+#include "career/races.h"
+#include "career/received_items.h"
 #include "launch/connection.h"
 #include "lookup/game_addresses.h"
+#include "lookup/timing.h"
 #include "core/log.h"
 #include "core/game_memory.h"
 
@@ -18,6 +22,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <utility>
 
 namespace frame_hook {
@@ -26,13 +31,31 @@ using core::log;
 
 namespace {
 
+constexpr bool starts_raised(work owed) {
+    switch (owed) {
+        case work::layout:
+        case work::race_items:
+        case work::stage_goals:
+        case work::career_refresh:
+            return false;
+    }
+    return false;
+}
+
+constexpr std::size_t work_kinds = std::to_underlying(work::career_refresh) + 1;
+using owed_flags = std::array<std::atomic<bool>, work_kinds>;
+
+template <std::size_t... Index> constexpr owed_flags owed_at_start(std::index_sequence<Index...>) {
+    return {std::atomic<bool>(starts_raised(static_cast<work>(Index)))...};
+}
+
 /* The value nfsu2_ap_frame_hook_state() returns. */
 enum class site_state : int { undecided = 0, ours = 1, released = 2 };
 using guest_tick = void (*)(void);
 
 /* The hook and what it reports. The gate installs it and decides the site's
  * state on the game thread; the frame is the game thread's; a guest registers
- * from any thread. */
+ * from any thread; any thread owes work. */
 struct frame_hook_record {
     bool installed = false;
     std::atomic<site_state> site{site_state::undecided};
@@ -40,11 +63,33 @@ struct frame_hook_record {
     std::atomic<guest_tick> guest{nullptr};
     bool guest_running = false; /* a guest that pumps messages cannot re-enter */
     std::atomic<unsigned> guest_calls{0};
+    owed_flags owed = owed_at_start(std::make_index_sequence<work_kinds>{});
+    ready level = ready::nothing;
 };
 constinit frame_hook_record g_hook;
 
-/* Every per-frame step. */
-void frame_tick_work() { g_hook.ticks++; }
+std::atomic<bool> &owed_flag(work owed) { return g_hook.owed[std::to_underlying(owed)]; }
+
+/* The highest level this frame has reached (frame_hook.h). */
+ready decide_level() {
+    if (!career::race_table_readable()) { return ready::nothing; }
+    if (!launch::seed_reached(launch::seed_level::named)) { return ready::races_bound; }
+    if (!launch::seed_reached(launch::seed_level::verified)) { return ready::seed_named; }
+    if (!career::career_loaded()) { return ready::seed_verified; }
+    return ready::career_loaded;
+}
+
+/* Every per-frame step. The layout pass (career::race_table_tick) runs before
+ * anything that reads a race's tier or item. */
+void frame_tick_work() {
+    g_hook.ticks++;
+    career::race_table_tick();
+    g_hook.level = decide_level();
+
+    career::apply_stage_goals();
+    career::apply_item_batch();
+    career::career_refresh_tick();
+}
 
 __attribute__((force_align_arg_pointer)) void __cdecl frame_tick() {
     if (g_hook.ticks == 0) { log("frame: first-tick thread={}", GetCurrentThreadId()); }
@@ -89,6 +134,17 @@ void frame_hook::release_site(std::string_view why) {
 }
 
 unsigned frame_hook::ticks() { return g_hook.ticks; }
+
+void frame_hook::owe(work owed) { owed_flag(owed).store(true, std::memory_order_release); }
+
+bool frame_hook::owes(work owed) { return owed_flag(owed).load(std::memory_order_relaxed); }
+
+bool frame_hook::reached(ready level) { return g_hook.level >= level; }
+
+bool frame_hook::take(work owed) {
+    std::atomic<bool> &flag = owed_flag(owed);
+    return flag.load(std::memory_order_relaxed) && flag.exchange(false, std::memory_order_acq_rel);
+}
 
 namespace frame_hook {
 

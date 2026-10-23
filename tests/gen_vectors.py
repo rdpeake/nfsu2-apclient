@@ -4,9 +4,9 @@
     NFSU2_APWORLD=../nfsu2-apworld python3 tests/gen_vectors.py
 
 The vectors are committed (tests/vectors/), so the tests run without the
-apworld. Regenerate them whenever the .APUNLOCK format or the content CRC
-changes; a test that then fails is a real disagreement between the apworld and
-this client.
+apworld. Regenerate them whenever the apworld's id table, the .APUNLOCK format
+or the content CRC changes; a test that then fails is a real disagreement
+between the apworld and this client.
 
 The apworld is imported as a package without running its `__init__.py` (which
 needs Archipelago), and no bytecode is written into it.
@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import os
+import re
 import struct
 import sys
 import zlib
@@ -36,7 +37,12 @@ def load_apworld():
         PACKAGE, os.path.join(src, "__init__.py"), submodule_search_locations=[src])
     sys.modules[PACKAGE] = importlib.util.module_from_spec(spec)
     bundle = importlib.import_module(f"{PACKAGE}.bundle")
-    return bundle
+    ids = importlib.import_module(f"{PACKAGE}.ids")
+    gamedata = importlib.import_module(f"{PACKAGE}.gamedata")
+    with open(os.path.join(src, "output.py"), encoding="utf-8") as f:
+        m = re.search(r"^SLOT_DATA_VERSION\s*=\s*(\d+)", f.read(), re.M)
+    slot_ver = int(m.group(1))
+    return bundle, ids, gamedata, slot_ver
 
 
 def write(name, lines):
@@ -54,6 +60,63 @@ def gen_crc():
     for a, b in [(b"abc", b"def"), (cases[4], bytes([3, 3, 0, 0, 1, 1, 0, 1]))]:
         lines.append(f"chain {a.hex()} {b.hex()} {zlib.crc32(b, zlib.crc32(a)):08x}")
     write("crc32.txt", lines)
+
+
+def gen_ids(ids, gamedata, slot_ver):
+    """Every fixed-block id the client computes, from the apworld's table,
+    and every other location offset (which must decode as no fixed block)."""
+    ib, lb = ids.item_base(), ids.location_base()
+    locs, items = ids.location_name_to_id(), ids.item_name_to_id()
+    perf = gamedata.game_data().shop.perf
+    slots = range(gamedata.N_GARAGE_SLOTS)
+    lines = [f"scheme {ids.SCHEME_VERSION} {ids.scheme()['hash']}",
+             f"slot_data_version {slot_ver}",
+             f"bases {ib} {lb}"]
+    claimed = set()
+
+    for stage in range(8):
+        for k in range(3):
+            name = ids.sponsor_slot_name(stage, k)
+            if name in locs:
+                off = locs[name] - lb
+                lines.append(f"sponsor {stage} {k} {off}")
+                claimed.add(off)
+    for term in ids.vocabulary(items=False):
+        if term.kind == "win":
+            off = locs[term.name] - lb
+            lines.append(f"win {term.stage} {ids.WIN_COUNTERS.index(term.word)} {term.n} {off}")
+            claimed.add(off)
+    for part in perf.parts:
+        off = locs[ids.part_location_name(part)] - lb
+        lines.append(f"perf {part.id} {off}")
+        claimed.add(off)
+        for slot in slots:
+            off = locs[ids.part_location_name(part, slot)] - lb
+            lines.append(f"perfcar {slot} {part.id} {off}")
+            claimed.add(off)
+        lines.append(f"item_perf {part.id} {items[ids.part_item_name(part)] - ib}")
+        for slot in slots:
+            lines.append(f"item_perf_slot {slot} {part.id} {items[ids.part_item_name(part, slot)] - ib}")
+    for cat, category in sorted(perf.categories.items()):
+        lines.append(f"item_prog {cat} {items[ids.part_item_name(category, progressive=True)] - ib}")
+        for slot in slots:
+            name = ids.part_item_name(category, slot, progressive=True)
+            lines.append(f"item_prog_slot {slot} {cat} {items[name] - ib}")
+    lines.append(f"item_cash {items[ids.FILLER] - ib}")
+    # Progressive copy order: the k-th copy of a category grants its k-th part in ascending catalogue order.
+    ordinal = {}
+    for part in perf.parts:
+        ordinal[part.category] = ordinal.get(part.category, 0) + 1
+        lines.append(f"prog_order {part.id} {part.category} {ordinal[part.category]}")
+    for off in sorted(v - lb for v in locs.values()):
+        if off not in claimed:
+            lines.append(f"none {off}")
+    # Every item that is not a performance part must decode as none.
+    perf_items = {term.name for term in ids.vocabulary(items=True) if term.kind == "part"}
+    for name, ident in sorted(items.items(), key=lambda kv: kv[1]):
+        if name not in perf_items:
+            lines.append(f"item_none {ident - ib}")
+    write("ids.txt", lines)
 
 
 def gen_apunlock(bundle):
@@ -131,9 +194,10 @@ def gen_apunlock(bundle):
 
 
 def main():
-    bundle = load_apworld()
+    bundle, ids, gamedata, slot_ver = load_apworld()
     os.makedirs(OUT, exist_ok=True)
     gen_crc()
+    gen_ids(ids, gamedata, slot_ver)
     gen_apunlock(bundle)
     print(f"vectors written to {OUT}")
 

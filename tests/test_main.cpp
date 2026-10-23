@@ -1,8 +1,9 @@
 /*
  * test_main.cpp - host tests for the client's pure code, built with the native
- * compiler (not mingw): crc32_add and the .APUNLOCK parser, against vectors
- * generated from the apworld's own Python (tests/gen_vectors.py); the log
- * ring; the layout pass's per-record decision across a reconnect.
+ * compiler (not mingw): crc32_add, the .APUNLOCK parser, and the id
+ * encoders/decoder, against vectors generated from the apworld's own Python
+ * (tests/gen_vectors.py); the log ring; the layout pass's per-record decision
+ * across a reconnect.
  *
  *   tests/run.sh
  */
@@ -13,6 +14,8 @@
 
 #include <string_view>
 
+#include "network_thread.h"
+#include "lookup/archipelago_ids.h"
 #include "career/unlock_file.h"
 #include "core/log.h"
 #include "career/race_layout.h"
@@ -111,6 +114,159 @@ static void test_crc32(void) {
         }
     }
     fclose(f);
+}
+
+/* ---- ids ------------------------------------------------------------------ */
+static void test_ids(void) {
+    char line[512], kind[32];
+    FILE *f = open_vec("ids.txt", "r");
+    int n_none = 0, n_keyed = 0, n_items = 0;
+    if (!f) { return; }
+    while (fgets(line, sizeof line, f)) {
+        long long off;
+        int version;
+        unsigned a, b, c;
+        ids::location_key k;
+        if (sscanf(line, "%31s", kind) != 1) { continue; }
+        if (!strcmp(kind, "scheme")) {
+            char hash[64];
+            sscanf(line, "%*s %d %63s", &version, hash);
+            CHECK(version == network::id_scheme_version, "id scheme version %d, apworld %d",
+                  network::id_scheme_version, version);
+            CHECK(hash == network::id_scheme_hash, "id scheme hash %s, apworld %s",
+                  std::string(network::id_scheme_hash).c_str(), hash);
+        }
+        else if (!strcmp(kind, "slot_data_version")) {
+            sscanf(line, "%*s %d", &version);
+            CHECK(version == network::slot_data_version, "slot data version %d, apworld %d",
+                  network::slot_data_version, version);
+        }
+        else if (!strcmp(kind, "sponsor")) {
+            sscanf(line, "%*s %u %u %lld", &a, &b, &off);
+            CHECK(ids::sponsor_slot_location(a, b) == off, "sponsor %u/%u encodes wrong", a, b);
+            CHECK((k = ids::classify_location(off)).kind == ids::location_kind::sponsor &&
+                      k.stage == a && k.ordinal == b,
+                  "sponsor %lld decodes wrong", off);
+            n_keyed++;
+        }
+        else if (!strcmp(kind, "win")) {
+            sscanf(line, "%*s %u %u %u %lld", &a, &b, &c, &off);
+            CHECK(ids::win_location(a, b, c) == off, "win %u/%u/%u encodes wrong", a, b, c);
+            CHECK((k = ids::classify_location(off)).kind == ids::location_kind::win &&
+                      k.stage == a && k.counter == b && k.win == c,
+                  "win %lld decodes wrong", off);
+            n_keyed++;
+        }
+        else if (!strcmp(kind, "perf")) {
+            sscanf(line, "%*s %u %lld", &a, &off);
+            CHECK(ids::perf_part_location(a) == off, "perf %u encodes wrong", a);
+            CHECK((k = ids::classify_location(off)).kind == ids::location_kind::perf && k.part == a,
+                  "perf %lld decodes wrong", off);
+            n_keyed++;
+        }
+        else if (!strcmp(kind, "perfcar")) {
+            sscanf(line, "%*s %u %u %lld", &a, &b, &off);
+            CHECK(ids::perf_part_car_location(a, b) == off, "perfcar %u/%u encodes wrong", a, b);
+            CHECK((k = ids::classify_location(off)).kind == ids::location_kind::perf_car &&
+                      k.slot == a && k.part == b,
+                  "perfcar %lld decodes wrong", off);
+            n_keyed++;
+        }
+        else if (!strcmp(kind, "item_perf")) {
+            ids::item_key ik;
+            sscanf(line, "%*s %u %lld", &a, &off);
+            CHECK(ids::perf_part_item(a) == off, "item perf %u wrong", a);
+            CHECK((ik = ids::classify_item(off)).kind == ids::item_kind::part && !ik.slot &&
+                      ik.part == a,
+                  "item perf %lld decodes wrong", off);
+        }
+        else if (!strcmp(kind, "item_prog")) {
+            ids::item_key ik;
+            sscanf(line, "%*s %u %lld", &a, &off);
+            CHECK(ids::perf_progressive_item(a) == off, "item prog %u wrong", a);
+            CHECK((ik = ids::classify_item(off)).kind == ids::item_kind::progressive && !ik.slot &&
+                      ik.category == a,
+                  "item prog %lld decodes wrong", off);
+        }
+        else if (!strcmp(kind, "item_perf_slot")) {
+            ids::item_key ik;
+            sscanf(line, "%*s %u %u %lld", &a, &b, &off);
+            CHECK(ids::perf_part_slot_item(a, b) == off, "item perf slot %u/%u wrong", a, b);
+            CHECK((ik = ids::classify_item(off)).kind == ids::item_kind::part && ik.slot == a &&
+                      ik.part == b,
+                  "item perf slot %lld decodes wrong", off);
+            n_items++;
+        }
+        else if (!strcmp(kind, "item_prog_slot")) {
+            ids::item_key ik;
+            sscanf(line, "%*s %u %u %lld", &a, &b, &off);
+            CHECK(ids::perf_progressive_slot_item(a, b) == off, "item prog slot %u/%u wrong", a, b);
+            CHECK((ik = ids::classify_item(off)).kind == ids::item_kind::progressive &&
+                      ik.slot == a && ik.category == b,
+                  "item prog slot %lld decodes wrong", off);
+            n_items++;
+        }
+        else if (!strcmp(kind, "item_none")) {
+            ids::item_key ik;
+            sscanf(line, "%*s %lld", &off);
+            CHECK((ik = ids::classify_item(off)).kind == ids::item_kind::none,
+                  "item %lld is not a part item but decodes as kind %d", off,
+                  static_cast<int>(ik.kind));
+            n_items++;
+        }
+        else if (!strcmp(kind, "item_cash")) {
+            sscanf(line, "%*s %lld", &off);
+            CHECK(ids::cash_item == off, "Cash item offset %lld, apworld %lld", ids::cash_item,
+                  off);
+        }
+        else if (!strcmp(kind, "none")) {
+            sscanf(line, "%*s %lld", &off);
+            CHECK((k = ids::classify_location(off)).kind == ids::location_kind::none,
+                  "location %lld is not a fixed-block id but decodes as kind %d", off,
+                  static_cast<int>(k.kind));
+            n_none++;
+        }
+    }
+    fclose(f);
+    CHECK(n_keyed >= 500 && n_none >= 100, "ids.txt looks incomplete (%d keyed, %d other)", n_keyed,
+          n_none);
+    CHECK(n_items >= 1000, "ids.txt has only %d item decoder vectors", n_items);
+
+    /* Inside a block's span but not a key of it. */
+    {
+        ids::location_key k;
+        CHECK((k = ids::classify_location(ids::sponsor_location_block + 3)).kind ==
+                  ids::location_kind::bad,
+              "sponsor ordinal 3");
+        CHECK((k = ids::classify_location(ids::win_location_block + 100)).kind ==
+                  ids::location_kind::bad,
+              "win n = 0");
+        CHECK((k = ids::classify_location(ids::win_location_block + 136)).kind ==
+                  ids::location_kind::bad,
+              "win n = 36");
+        CHECK((k = ids::classify_location(ids::perf_part_car_location_block + 68)).kind ==
+                  ids::location_kind::bad,
+              "perfcar idx 68");
+        CHECK((k = ids::classify_location(ids::perf_part_location_block + 68)).kind ==
+                  ids::location_kind::none,
+              "perf idx 68");
+        CHECK((k = ids::classify_location(ids::perf_part_car_location_block + 500)).kind ==
+                  ids::location_kind::none,
+              "perfcar slot 5");
+        CHECK((k = ids::classify_location(-1)).kind == ids::location_kind::none, "negative offset");
+    }
+    {
+        ids::item_key ik;
+        CHECK((ik = ids::classify_item(ids::perf_slot_item_block + 70)).kind == ids::item_kind::bad,
+              "slot item 70");
+        CHECK((ik = ids::classify_item(ids::perf_slot_item_block + 500)).kind ==
+                  ids::item_kind::none,
+              "slot item slot 5");
+        CHECK((ik = ids::classify_item(ids::perf_part_item_block + 68)).kind ==
+                  ids::item_kind::none,
+              "part item idx 68");
+        CHECK((ik = ids::classify_item(ids::cash_item)).kind == ids::item_kind::none, "Cash");
+    }
 }
 
 /* ---- .APUNLOCK --------------------------------------------------------- */
@@ -328,6 +484,7 @@ int main(int argc, char **argv) {
     if (getenv("APU_VERBOSE")) { g_quiet = 0; }
 
     test_crc32();
+    test_ids();
     test_path_and_charset();
     test_layout_decide();
     test_logring();

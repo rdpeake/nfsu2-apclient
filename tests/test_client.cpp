@@ -1,9 +1,9 @@
 /*
- * test_client.cpp - host tests for the pure code of launch/: a seed's file
- * and folder names (launch/seed_paths.cpp), the refusal wording
+ * test_client.cpp - host tests for the pure code of launch/ and career/: a
+ * seed's file and folder names (launch/seed_paths.cpp), the refusal wording
  * (launch/connection_refused.cpp), the slot data's value checks
- * (launch/slot_data.cpp); and the Win32 stub the host-tested units build
- * against (tests/win32/windows.h).
+ * (launch/slot_data.cpp), the received-item merge (career/item_list.h); and
+ * the Win32 stub the host-tested units build against (tests/win32/windows.h).
  *
  *   tests/run.sh
  */
@@ -23,6 +23,7 @@
 #include "launch/connection_refused.h"
 #include "launch/slot_data.h"
 #include "career/unlock_file.h"
+#include "career/item_list.h"
 #include "lookup/timing.h"
 #include "core/bounded_queue.h"
 #include "core/exclusive_lock.h"
@@ -166,6 +167,53 @@ static void test_refusal(void) {
     out = launch::connection_refused_text(" ,InvalidGame, ", "Z\xC3\xA9");
     CHECK(out.view() == "The room refused slot \"Z?\". That slot belongs to a different game.",
           "%s", out.c_str());
+}
+
+/* ---- the received-item merge ----------------------------------------------- */
+static void test_item_list(void) {
+    static career::item_list<8> list;
+    const long long first[3] = {11, 12, 13};
+    const long long more[2] = {14, 15};
+    const long long restate[5] = {11, 12, 13, 14, 15};
+    const long long other[1] = {99};
+    const long long late[2] = {17, 18};
+    const long long six[6] = {1, 2, 3, 4, 5, 6};
+    const long long overflow[4] = {21, 22, 23, 24};
+    career::item_list<8>::merge_result m;
+
+    m = list.merge(first, 0);
+    CHECK(list.size() == 3 && list.at(0) == 11 && list.at(2) == 13 && m.changed && m.at == 0 &&
+              !m.dropped,
+          "first packet");
+    m = list.merge(more, 3);
+    CHECK(list.size() == 5 && list.at(4) == 15 && m.changed && m.at == 3, "next index appends");
+    /* A reconnect restates the list from 0: nothing changes, the count stays. */
+    m = list.merge(restate, 0);
+    CHECK(list.size() == 5 && !m.changed, "restate is no change");
+    m = list.merge(first, 0);
+    CHECK(list.size() == 5 && !m.changed && list.at(4) == 15,
+          "a shorter restate never shortens the list");
+    /* An index the room says it sent differently is overwritten in place. */
+    m = list.merge(other, 1);
+    CHECK(list.size() == 5 && list.at(1) == 99 && m.changed, "in-place change");
+    /* -1: the sender could not say, so it appends. */
+    m = list.merge(other, -1);
+    CHECK(list.size() == 6 && list.at(5) == 99 && m.at == 5 && m.changed, "negative index appends");
+    CHECK(list.received(99) && list.count_of(99) == 2 && !list.received(98) &&
+              list.count_of(11) == 1,
+          "lookups");
+    /* A forward gap holds 0 until the room fills it. */
+    m = list.merge(std::span<const long long>(late, 1), 7);
+    CHECK(list.size() == 8 && list.at(6) == 0 && list.at(7) == 17 && m.changed && !m.dropped,
+          "forward gap");
+    m = list.merge(late, 7);
+    CHECK(list.size() == 8 && m.dropped == 1 && list.at(7) == 17, "past capacity dropped");
+    list.clear();
+    CHECK(list.size() == 0 && !list.received(11), "clear");
+    list.merge(six, 0);
+    m = list.merge(overflow, 6);
+    CHECK(list.size() == 8 && m.dropped == 2 && list.at(6) == 21 && list.at(7) == 22,
+          "partial overflow");
 }
 
 /* ---- the slot data's value checks ----------------------------------------- */
@@ -350,6 +398,7 @@ int main(void) {
     test_seed_paths();
     test_fixed_text();
     test_refusal();
+    test_item_list();
     test_slot_data();
     test_win32_stub();
     test_core();

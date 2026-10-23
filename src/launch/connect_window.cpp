@@ -19,6 +19,9 @@
 #include "launch/launch_gate.h"
 #include "settings.h"
 #include "network_thread.h"
+#include "career/race_unlocks.h"
+#include "career/received_items.h"
+#include "career/unlock_file.h"
 #include "core/fixed_text.h"
 #include "core/log.h"
 #include "core/module.h"
@@ -77,7 +80,7 @@ void enable_login(HWND window, BOOL on) {
     EnableWindow(GetDlgItem(window, password_field), on);
 }
 
-/* A headline and the last event. */
+/* A headline, one line of counts and the last event. */
 void show_status(HWND window) {
     const status_texts status = status_text();
     const gate_report gate = read_gate_report();
@@ -128,6 +131,12 @@ void show_status(HWND window) {
     }
 
     if (!gate.startup_hint.empty()) { text.append("\r\n\r\n{}", gate.startup_hint); }
+    if (seed_reached(seed_level::named)) {
+        text.append("\r\n\r\n");
+        const int gated = career::loaded_unlock_file().gated_count;
+        if (gated) { text.append("Races unlocked {}/{}    ", career::races_unlocked(), gated); }
+        text.append("Items received {}", career::items().size());
+    }
     if (!status.last_event.empty()) { text.append("\r\nLast: {}", status.last_event); }
     SetDlgItemTextA(window, status_label, text.c_str());
 }
@@ -245,6 +254,11 @@ LRESULT CALLBACK window_procedure(HWND window, UINT message, WPARAM wparam, LPAR
             return 0;
         }
 
+        case WM_TIMER:
+            /* Counts change without a status change. */
+            if (!g_window.final_message_on) { show_status(window); }
+            return 0;
+
         case WM_CLOSE:
             /* After release this is a status panel, and closing it must not
              * end the game. Before release, closing is the quit choice. */
@@ -358,6 +372,7 @@ DWORD WINAPI launch::window_thread(LPVOID) {
     BringWindowToTop(window);
     SetForegroundWindow(window);
     SetFocus(GetDlgItem(window, fields.login.slot[0] ? connect_button : slot_field));
+    SetTimer(window, 1, timing::status_redraw_ms, nullptr);
     log("gate: window thread={} ms={}", static_cast<unsigned>(GetCurrentThreadId()),
         GetTickCount() - module().load_tick);
 

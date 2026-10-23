@@ -1,6 +1,6 @@
 /*
- * frame_hook.h - the per-frame hook on the game thread (frame_hook.cpp), and
- * the state the guest-tick exports report.
+ * frame_hook.h - the per-frame hook on the game thread (frame_hook.cpp), the
+ * work owed to it, and the state the guest-tick exports report.
  */
 #ifndef NFSU2_AP_FRAME_HOOK_H
 #define NFSU2_AP_FRAME_HOOK_H
@@ -16,6 +16,31 @@ bool install();
 void release_site(std::string_view why);
 /* Frames the hook has run. Any thread. */
 unsigned ticks();
+
+/* Work owed to the game thread. Any thread raises a flag; only the step that
+ * serves it lowers it, by take() BEFORE the work, so a raise during the work
+ * is kept; a step that cannot finish raises it again.
+ *   work              raised by                           served by
+ *   layout            slot data                           career::race_table_tick
+ *   race_items        slot data, items, career reload     career::apply_item_batch
+ *   stage_goals       slot data, career reload            career::apply_stage_goals
+ *   career_refresh    career::apply_item_batch            career::career_refresh_tick */
+enum class work : unsigned { layout, race_items, stage_goals, career_refresh };
+void owe(work owed);
+bool owes(work owed);
+/* Lowers the flag; true when it was raised. An idle frame takes no lock. */
+bool take(work owed);
+
+/* What a frame's steps may rely on, decided after the race table's tick; each level implies the
+ * ones before it.
+ *   races_bound    the engine has bound the career race table and it is readable
+ *   seed_named     ...and this connection's slot data passed (launch::seed_level::named)
+ *   seed_verified  ...and the layout pass matched the files to the room's seed: race items
+ *                  apply
+ *   career_loaded  ...and a profile's career is in place (its progression log has entries) */
+enum class ready { nothing, races_bound, seed_named, seed_verified, career_loaded };
+/* This frame has reached `level`. Game thread. */
+bool reached(ready level);
 
 /* ---- the guest tick (a stable exported interface) ------------------------
  * The site holds one mod's hook; this mod owns it and lends it to one guest.

@@ -9,6 +9,8 @@
  *   network thread: apclientpp, via network_thread.h     network_thread.cpp, launch/connection.cpp
  *   arm: seed files, unlock file, frame hook             launch/launch_gate.cpp (calls
  *                                                        frame_hook.cpp)
+ *   every frame, on the game thread: owed work, in order frame_hook.cpp
+ *   items: race unlocks                                  career/
  *   memory, log, fixed text: used everywhere             core/
  *   every address, id, wait and pace, with its unit      lookup/
  */
