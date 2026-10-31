@@ -10,6 +10,7 @@
 #include "network_thread.h"
 #include "career/location_checks.h"
 #include "career/race_layout.h"
+#include "hud/hud.h"
 #include "core/exclusive_lock.h"
 #include "core/log.h"
 
@@ -129,6 +130,7 @@ void launch::forget_connection() {
         g_connection.last_event.clear();
         g_connection.last_event_from_status = false;
     }
+    hud::forget_connection();
 }
 
 /* A socket error or a drop counts one retry: apclientpp reconnects by itself,

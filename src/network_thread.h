@@ -78,6 +78,17 @@ struct slot_data {
     long long location_base = 0;
 };
 
+/* A notice for the HUD banner. The network thread resolves every name through the data package.
+ *   received  this slot received an item: text = the item's name, who = the sender, empty when
+ *             it came from this slot's own world
+ *   sent      an item from this slot's world went to another player: text = the item's name,
+ *             who = the receiver
+ *   hint, goal, server
+ *             text = the whole line, who empty
+ *   game      the mod's own notice; the network thread never passes it
+ * Chat is never passed. The game side queues and condenses them (notice_queue.h). */
+enum class notice_kind { received = 1, sent, hint, goal, server, game };
+
 /* The most location ids the check queue holds: more than one seed can have (the game side checks
  * this at compile time), so a caller that queues each location once per connection never finds it
  * full. */
@@ -164,5 +175,11 @@ void on_checked_locations(std::span<const long long> location_ids) noexcept;
  * touches only checks that exist. After on_slot_data() (career/location_checks.cpp). */
 void on_room_locations(std::span<const long long> location_ids) noexcept;
 } // namespace career
+
+namespace hud {
+/* A notice for the banner (hud/notices.cpp). */
+void on_notice(network::notice_kind kind, std::string_view text, std::string_view who,
+               long long item_id) noexcept;
+} // namespace hud
 
 #endif /* NFSU2_AP_NETWORK_THREAD_H */

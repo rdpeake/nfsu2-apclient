@@ -43,11 +43,13 @@ void settings::read_ini() {
         core::log("config: ignored key=password");
     }
     g_ini.guest_tick = read_switch(file, "guest_tick", g_ini.guest_tick);
+    g_ini.menu_popup = read_switch(file, "menu_popup", g_ini.menu_popup);
     for (const char *key : stale) {
         if (GetPrivateProfileStringA("ap", key, "", value, sizeof value, file)) {
             core::log("config: ignored key={}", key);
         }
     }
 
-    core::log("config: read host={} slot={}", login.host, login.slot);
+    core::log("config: read host={} slot={} menu_popup={:d}", login.host, login.slot,
+              g_ini.menu_popup);
 }

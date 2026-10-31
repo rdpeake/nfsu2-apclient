@@ -1,9 +1,12 @@
 /*
- * test_client.cpp - host tests for the pure code of launch/ and career/: a
- * seed's file and folder names (launch/seed_paths.cpp), the refusal wording
- * (launch/connection_refused.cpp), the slot data's value checks
- * (launch/slot_data.cpp), the received-item merge (career/item_list.h); and
- * the Win32 stub the host-tested units build against (tests/win32/windows.h).
+ * test_client.cpp - host tests for the pure code of launch/, hud/ and
+ * career/: a seed's file and folder names (launch/seed_paths.cpp), the
+ * refusal wording (launch/connection_refused.cpp), the slot data's value
+ * checks (launch/slot_data.cpp), the banner's notice queue and pin counter
+ * line (hud/notice_queue.cpp) with the counter a race's win files into
+ * (career/races.h), the banner timing (hud/banner_timing.cpp), the
+ * received-item merge (career/item_list.h); and the Win32 stub the
+ * host-tested units build against (tests/win32/windows.h).
  *
  *   tests/run.sh
  */
@@ -22,6 +25,8 @@
 #include "launch/seed_paths.h"
 #include "launch/connection_refused.h"
 #include "launch/slot_data.h"
+#include "hud/notice_queue.h"
+#include "hud/banner_timing.h"
 #include "career/unlock_file.h"
 #include "career/item_list.h"
 #include "lookup/timing.h"
@@ -149,6 +154,143 @@ static void test_fixed_text(void) {
           "push_back and ==: %s", pushed.c_str());
 }
 
+/* ---- notice queue -------------------------------------------------------------- */
+static void head_is(hud::notice_queue &q, const char *want, int pop) {
+    const hud::notice_queue::waiting_head head = q.head();
+    CHECK(head.generation && head.line.view() == want, "head \"%s\", want \"%s\"",
+          head.line.c_str(), want);
+    if (pop) { CHECK(q.pop(head.generation), "pop \"%s\"", want); }
+}
+
+static void test_notify(void) {
+    hud::notice_queue q;
+    unsigned gen;
+    int i;
+
+    q.clear();
+    CHECK(q.head().generation == 0 && q.head().line.empty(), "empty queue");
+
+    /* One item: its own line; own-world items name no sender. */
+    q.push(network::notice_kind::received, "Unlocked: Stage 3 Circuit 2", "Alice");
+    head_is(q, "Unlocked: Stage 3 Circuit 2 (from Alice)", 1);
+    q.push(network::notice_kind::received, "Unlocked: Stage 1 Sprint 4", "");
+    head_is(q, "Unlocked: Stage 1 Sprint 4", 1);
+    q.push(network::notice_kind::sent, "Hookshot", "Bob");
+    head_is(q, "Sent Hookshot to Bob", 1);
+
+    /* A burst condenses, naming distinct senders once, self excluded. */
+    q.push(network::notice_kind::received, "Received: Cash", "Alice");
+    q.push(network::notice_kind::received, "Unlocked: Stage 2 Drift 1", "Bob");
+    q.push(network::notice_kind::received, "Received: Cash", "Alice");
+    q.push(network::notice_kind::received, "Received: Cash", "");
+    q.push(network::notice_kind::received, "Received: Cash", "Bob");
+    CHECK(q.size() == 1, "one entry for the burst, %d", q.size());
+    head_is(q, "Received 5 items (Alice, Bob)", 1);
+
+    for (i = 0; i < 5; i++) {
+        char who[8];
+        snprintf(who, sizeof who, "P%d", i);
+        q.push(network::notice_kind::sent, "Thing", who);
+    }
+    head_is(q, "Sent 5 items (to P0, P1, P2 and others)", 1);
+
+    /* Order is kept between kinds, and a merge does not move an entry. */
+    q.push(network::notice_kind::goal, "Alice has completed their goal", "");
+    q.push(network::notice_kind::received, "Received: Cash", "Alice");
+    q.push(network::notice_kind::hint, "Hint: your Stage 4 Sprint 1 is at Bob's Boss", "");
+    q.push(network::notice_kind::received, "Received: Cash", "Carol");
+    CHECK(q.size() == 3, "three entries, %d", q.size());
+    head_is(q, "Alice has completed their goal", 1);
+    head_is(q, "Received 2 items (Alice, Carol)", 1);
+    head_is(q, "Hint: your Stage 4 Sprint 1 is at Bob's Boss", 1);
+
+    /* A banner's items are never counted again: what arrives while it is up
+     * waits behind it, merged. */
+    q.push(network::notice_kind::received, "Received: Cash", "Alice");
+    gen = q.head().generation;
+    q.mark_published(gen);
+    q.push(network::notice_kind::received, "Received: Cash", "Bob");
+    q.push(network::notice_kind::received, "Unlocked: Stage 2 Drift 1", "Carol");
+    CHECK(q.size() == 2 && q.pop(gen), "the banner's entry pops, %d", q.size());
+    head_is(q, "Received 2 items (Bob, Carol)", 1);
+    q.push(network::notice_kind::hint, "Hint: A", "");
+    q.push(network::notice_kind::hint, "Hint: B", "");
+    gen = q.head().generation;
+    q.mark_published(gen);
+    q.push(network::notice_kind::hint, "Hint: C", "");
+    q.push(network::notice_kind::hint, "Hint: D", "");
+    CHECK(q.size() == 2 && q.pop(gen), "a shown hint takes no fold, %d", q.size());
+    head_is(q, "3 more hints are in your Archipelago text client", 1);
+
+    /* A merge after the head was rendered, while it still waits, keeps it
+     * queued, updated. */
+    q.push(network::notice_kind::received, "Received: Cash", "Alice");
+    gen = q.head().generation;
+    q.push(network::notice_kind::received, "Received: Cash", "Bob");
+    CHECK(!q.pop(gen) && q.size() == 1, "stale gen does not pop");
+    head_is(q, "Received 2 items (Alice, Bob)", 1);
+
+    /* Hints: two kept, the rest fold into the second. */
+    q.push(network::notice_kind::hint, "Hint: A", "");
+    q.push(network::notice_kind::hint, "Hint: B", "");
+    q.push(network::notice_kind::hint, "Hint: C", "");
+    q.push(network::notice_kind::hint, "Hint: D", "");
+    CHECK(q.size() == 2, "two hint entries, %d", q.size());
+    head_is(q, "Hint: A", 1);
+    head_is(q, "3 more hints are in your Archipelago text client", 1);
+
+    /* The same announcement twice waits once. */
+    q.push(network::notice_kind::game, "Archipelago: +5000 cash", "");
+    q.push(network::notice_kind::game, "Archipelago: +5000 cash", "");
+    CHECK(q.size() == 1, "dedup, %d", q.size());
+    q.pop(q.head().generation);
+
+    /* The cap: unmergeable notices past hud::notices_waiting_max are dropped and counted;
+     * mergeable ones still merge. */
+    {
+        hud::notice_queue::push_result pushed{};
+        for (i = 0; i < hud::notices_waiting_max + 3; i++) {
+            char t[16];
+            snprintf(t, sizeof t, "Server: %d", i);
+            pushed = q.push(network::notice_kind::server, t, "");
+        }
+        CHECK(q.size() == hud::notices_waiting_max && !pushed.queued && pushed.dropped == 3,
+              "cap: n %d dropped %u", q.size(), pushed.dropped);
+        pushed = q.push(network::notice_kind::received, "Received: Cash", "A");
+        CHECK(!pushed.queued && pushed.dropped == 4, "full: new kind dropped");
+        q.clear();
+        pushed = q.push(network::notice_kind::game, "after clear", "");
+        CHECK(q.size() == 1 && pushed.queued && pushed.dropped == 0, "clear");
+        q.clear();
+    }
+
+    /* Text is folded to what the banner draws. */
+    q.push(network::notice_kind::sent, "100% $Gold^", "Z\xC3\xA9lie");
+    head_is(q, "Sent 100? ?Gold  to Z?lie", 1);
+    {
+        core::fixed_text<6> cut;
+        cut.append_drawable("abcdefgh");
+        CHECK(cut.view() == "abcde", "clean bound: %s", cut.c_str());
+        core::fixed_text<64> kept;
+        kept.append_drawable("abcdefgh", 3);
+        kept.append_drawable("\x80\x81z");
+        CHECK(kept.view() == "abc?z", "kept count and a lone continuation byte: %s", kept.c_str());
+    }
+
+    /* A long line stays inside the rendered buffer. */
+    {
+        char longt[300];
+        memset(longt, 'x', sizeof longt - 1);
+        longt[sizeof longt - 1] = 0;
+        q.push(network::notice_kind::sent, longt, longt);
+        const hud::notice_queue::waiting_head head = q.head();
+        /* "Sent " + 95 of the text + " to " + 19 of the name. */
+        CHECK(head.generation && head.line.size() == 5 + 95 + 4 + 19, "long line %u",
+              static_cast<unsigned>(head.line.size()));
+        q.pop(head.generation);
+    }
+}
+
 static void test_refusal(void) {
     core::fixed_text<600> out = launch::connection_refused_text("InvalidSlot", "Alice");
     CHECK(strstr(out.c_str(), "slot \"Alice\"") && strstr(out.c_str(), "no slot by that name"),
@@ -167,6 +309,251 @@ static void test_refusal(void) {
     out = launch::connection_refused_text(" ,InvalidGame, ", "Z\xC3\xA9");
     CHECK(out.view() == "The room refused slot \"Z?\". That slot belongs to a different game.",
           "%s", out.c_str());
+}
+
+/* ---- banner_step: when the banner may take a notice -------------------------- */
+#define OURS 0xC01A6F63u
+#define NBH  0x11111111u
+static hud::banner_action banner_run(hud::banner_timer &s, hud::banner_frame &in, unsigned ms,
+                                     hud::banner_action stop_on) {
+    /* Steps 16 ms frames for up to `ms`, returning the first result equal to
+     * stop_on (or the last result). */
+    unsigned end = in.now + ms;
+    hud::banner_action r = hud::banner_action::wait;
+    while (in.now < end) {
+        in.now += 16;
+        r = s.step(in);
+        if (r == stop_on) { return r; }
+    }
+    return r;
+}
+
+static void test_banner(void) {
+    hud::banner_timer s;
+    hud::banner_frame in;
+    hud::banner_action r;
+    in.now = 100000;
+    in.our_message = OURS;
+    in.hud_shows_banner = true;
+
+    /* No widget: another channel. */
+    CHECK(s.step(in) == hud::banner_action::no_widget, "no widget");
+
+    /* Back in free roam after a load: the neighbourhood is published at once;
+     * we wait out the settle time and the game's message. */
+    in.widget = 0x1000;
+    in.waiting_message = NBH;
+    in.shown_message = 0;
+    CHECK(s.step(in) == hud::banner_action::wait, "fresh widget waits");
+    in.shown_message = NBH; /* the game shows it */
+    r = banner_run(s, in, timing::banner_settle_ms, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::wait, "no publish inside settle/gap, got %d",
+          static_cast<int>(r));
+    r = banner_run(s, in, timing::banner_gap_ms + 100, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "publish once idle, got %d", static_cast<int>(r));
+
+    /* Published and it sticks: confirmed after timing::banner_confirm_ms. */
+    in.waiting_message = OURS;
+    in.shown_message = 0;
+    in.banners_published = 1;
+    in.last_banner_tick = in.now;
+    s.published(in.now, in.widget, 1);
+    CHECK(s.step(in) == hud::banner_action::wait, "grace: latch not picked up yet");
+    in.shown_message = OURS;
+    r = banner_run(s, in, timing::banner_confirm_ms + 100, hud::banner_action::confirmed);
+    CHECK(r == hud::banner_action::confirmed, "confirmed, got %d", static_cast<int>(r));
+    CHECK(s.report().drawn_ms == 16 &&
+              s.report().frames == 1 + (timing::banner_confirm_ms + 15) / 16,
+          "drawn on the next frame, %u frames", s.report().frames);
+
+    /* Next notice: the gap holds it back, then the game overwrites it. */
+    r = banner_run(s, in, 1000, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::wait, "gap after a notice, got %d", static_cast<int>(r));
+    r = banner_run(s, in, timing::banner_gap_ms, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "publish after the gap, got %d", static_cast<int>(r));
+    in.shown_message = 0;
+    in.banners_published = 2;
+    in.last_banner_tick = in.now;
+    s.published(in.now, in.widget, 2);
+    in.now += 16;
+    in.shown_message = OURS;
+    CHECK(s.step(in) == hud::banner_action::wait, "shown");
+    in.now += 16;
+    in.waiting_message = NBH; /* new neighbourhood */
+    CHECK(s.step(in) == hud::banner_action::lost, "overwritten by the game -> lost");
+    CHECK(s.report().loss == hud::banner_loss::replaced && s.report().lost_after_ms == 32,
+          "replaced after 32 ms, got %d %u", static_cast<int>(s.report().loss),
+          s.report().lost_after_ms);
+    in.now += 16;
+    in.shown_message = NBH;
+    r = banner_run(s, in, timing::banner_gap_ms - 200, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::wait, "retry waits the gap, got %d", static_cast<int>(r));
+    r = banner_run(s, in, 400, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "retry after the gap, got %d", static_cast<int>(r));
+
+    /* Hidden HUD: the widget never picks the hash up -> lost after grace. */
+    in.waiting_message = OURS;
+    in.shown_message = 0;
+    in.banners_published = 3;
+    in.last_banner_tick = in.now;
+    s.published(in.now, in.widget, 3);
+    r = banner_run(s, in, timing::banner_grace_ms + 100, hud::banner_action::lost);
+    CHECK(r == hud::banner_action::lost && s.report().loss == hud::banner_loss::undrawn,
+          "never drawn -> lost, got %d %d", static_cast<int>(r), static_cast<int>(s.report().loss));
+
+    /* A pin banner of ours replaces the notice -> lost. */
+    in.last_banner_tick = 0;
+    r = banner_run(s, in, timing::banner_gap_ms + 100, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "publish again, got %d", static_cast<int>(r));
+    in.banners_published = 4;
+    in.last_banner_tick = in.now;
+    in.shown_message = OURS;
+    s.published(in.now, in.widget, 4);
+    in.now += 16;
+    CHECK(s.step(in) == hud::banner_action::wait, "ours");
+    in.banners_published = 5;
+    in.now += 16;
+    CHECK(s.step(in) == hud::banner_action::lost, "pin banner replaced it -> lost");
+    CHECK(s.report().loss == hud::banner_loss::ours, "lost to our own banner, got %d",
+          static_cast<int>(s.report().loss));
+
+    /* A loading-screen stall restarts the settle time, even on the same
+     * widget pointer. */
+    in.last_banner_tick = 0;
+    in.waiting_message = NBH;
+    in.shown_message = NBH;
+    r = banner_run(s, in, timing::banner_gap_ms + 100, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "idle, got %d", static_cast<int>(r));
+    in.now += 5000; /* loading screen */
+    CHECK(s.step(in) == hud::banner_action::wait, "stall -> settle again");
+    r = banner_run(s, in, timing::banner_settle_ms - 100, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::wait, "inside settle after stall, got %d", static_cast<int>(r));
+    r = banner_run(s, in, 200, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "after settle, got %d", static_cast<int>(r));
+
+    /* A pending game message (msg != latch) always waits. */
+    in.waiting_message = 0x22222222u;
+    r = banner_run(s, in, 10000, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::wait, "game message pending, got %d", static_cast<int>(r));
+}
+
+/* The draw gate: never publish into a hidden banner; a banner hidden while
+ * in flight is lost and retried. */
+static void test_banner_gate(void) {
+    hud::banner_timer s;
+    hud::banner_frame in;
+    hud::banner_action r;
+    int published = 0;
+    unsigned end;
+    in.now = 100000;
+    in.our_message = OURS;
+    in.widget = 0x1000;
+    in.waiting_message = NBH;
+    in.shown_message = NBH;
+    in.hud_shows_banner = false;
+    end = in.now + 60000;
+    while (in.now < end) {
+        in.now += 16;
+        if (s.step(in) == hud::banner_action::publish) { published++; }
+    }
+    CHECK(!published, "a closed gate never publishes, got %d", published);
+
+    in.hud_shows_banner = true;
+    r = banner_run(s, in, timing::banner_settle_ms - 100, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::wait, "settles after the gate opens, got %d",
+          static_cast<int>(r));
+    r = banner_run(s, in, 200, hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "publishes once settled, got %d", static_cast<int>(r));
+
+    in.waiting_message = OURS;
+    in.shown_message = 0;
+    in.banners_published = 1;
+    in.last_banner_tick = in.now;
+    s.published(in.now, in.widget, 1);
+    in.now += 16;
+    in.shown_message = OURS;
+    CHECK(s.step(in) == hud::banner_action::wait, "drawn");
+    in.now += 400;
+    in.hud_shows_banner = false;
+    CHECK(s.step(in) == hud::banner_action::lost, "hidden in flight -> lost");
+    CHECK(s.report().loss == hud::banner_loss::hidden && s.report().lost_after_ms == 416,
+          "hidden after 416 ms, got %d %u", static_cast<int>(s.report().loss),
+          s.report().lost_after_ms);
+
+    in.hud_shows_banner = true;
+    in.last_banner_tick = 0;
+    r = banner_run(s, in, timing::banner_settle_ms + timing::banner_gap_ms,
+                   hud::banner_action::publish);
+    CHECK(r == hud::banner_action::publish, "retried once shown again, got %d",
+          static_cast<int>(r));
+    in.banners_published = 2;
+    s.published(in.now, in.widget, 2);
+    in.now += 16;
+    in.widget = 0x2000;
+    CHECK(s.step(in) == hud::banner_action::lost && s.report().loss == hud::banner_loss::rebuilt,
+          "rebuilt widget, got %d", static_cast<int>(s.report().loss));
+    CHECK(hud::banner_loss_text(hud::banner_loss::hidden) == "hud-hidden", "reason text");
+}
+
+/* ---- the pin banner of a counter-only race --------------------------- */
+static void line_is(const std::optional<core::fixed_text<96>> &got, const char *want) {
+    CHECK(got && got->view() == want, "got \"%s\", want \"%s\"", got ? got->c_str() : "(none)",
+          want);
+}
+
+static void test_pin_counter(void) {
+    unsigned char exist[35], sent[35];
+    int i;
+    std::optional<core::fixed_text<96>> line;
+
+    using career::win_counter;
+    namespace reward = game::race_reward;
+    static_assert(career::race_win_counter(reward::url, false) == win_counter::url, "URL race");
+    static_assert(career::race_win_counter(reward::url, true) == win_counter::url,
+                  "URL ignores the SUV flag");
+    static_assert(career::race_win_counter(reward::regular, false) == win_counter::regular,
+                  "regular race");
+    static_assert(!career::race_win_counter(reward::regular, true), "SUV race files nowhere");
+    static_assert(!career::race_win_counter(reward::sponsor, false),
+                  "sponsor race: slots, not a counter");
+    static_assert(!career::race_win_counter(reward::dday, false), "DDay pair files nowhere");
+
+    /* Stage 3 URL Win 1..6 exist, 1..3 sent. */
+    memset(exist, 0, sizeof exist);
+    memset(sent, 0, sizeof sent);
+    for (i = 0; i < 6; i++) { exist[i] = 1; }
+    for (i = 0; i < 3; i++) { sent[i] = 1; }
+    line = hud::win_counter_line(3, career::win_counter::url, exist, sent, true, false);
+    CHECK(line.has_value(), "written");
+    line_is(line, "Stage 3 URL race counts as URL Win 4 of 6");
+    line = hud::win_counter_line(3, career::win_counter::url, exist, sent, true, true);
+    line_is(line, "Stage 3 URL race already counted");
+    line = hud::win_counter_line(3, career::win_counter::url, exist, sent, false, false);
+    line_is(line, "Stage 3 URL race counts toward URL Wins");
+    for (i = 0; i < 6; i++) { sent[i] = 1; }
+    line = hud::win_counter_line(3, career::win_counter::url, exist, sent, true, false);
+    line_is(line, "Stage 3 URL race has no URL Win check left");
+    line = hud::win_counter_line(3, career::win_counter::url, exist, sent, true, true);
+    line_is(line, "Stage 3 URL race has no URL Win check left");
+
+    /* Regular wins: 10 exist, the first unsent is 8. */
+    memset(exist, 0, sizeof exist);
+    memset(sent, 0, sizeof sent);
+    for (i = 0; i < 10; i++) { exist[i] = 1; }
+    for (i = 0; i < 7; i++) { sent[i] = 1; }
+    line = hud::win_counter_line(2, career::win_counter::regular, exist, sent, true, false);
+    line_is(line, "Stage 2 race counts as Race Win 8 of 10");
+
+    /* The room lists no check on the counter: nothing written. */
+    memset(exist, 0, sizeof exist);
+    line = hud::win_counter_line(4, career::win_counter::url, exist, sent, true, false);
+    CHECK(!line, "no check on the counter -> none");
+
+    /* None sent: the first check is next. */
+    for (i = 0; i < 6; i++) { exist[i] = 1; }
+    memset(sent, 0, sizeof sent);
+    line = hud::win_counter_line(3, career::win_counter::url, exist, sent, true, false);
+    line_is(line, "Stage 3 URL race counts as URL Win 1 of 6");
 }
 
 /* ---- the received-item merge ----------------------------------------------- */
@@ -397,7 +784,11 @@ static void test_win32_stub(void) {
 int main(void) {
     test_seed_paths();
     test_fixed_text();
+    test_notify();
     test_refusal();
+    test_banner();
+    test_banner_gate();
+    test_pin_counter();
     test_item_list();
     test_slot_data();
     test_win32_stub();

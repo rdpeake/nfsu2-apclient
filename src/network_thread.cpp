@@ -36,6 +36,7 @@ using launch::on_slot_data_error;
 using launch::on_status;
 using launch::seed_level;
 using launch::seed_reached;
+using network::notice_kind;
 using network::status;
 
 const char GAME_NAME[] = "Need for Speed Underground 2";
@@ -391,6 +392,83 @@ void send_locations(const std::set<int64_t> &locations, const char *why) {
     client.ap->LocationChecks(sending);
 }
 
+/* ---- PrintJSON -> banner notices ------------------------------------------
+ * Only what involves this slot, and never chat: items received and sent,
+ * unfound hints, goals, releases/collects and server announcements. Join,
+ * Part, Chat, Countdown, TagsChanged, Tutorial and command results are only
+ * logged. */
+void on_print(const APClient::PrintJSONArgs &print) {
+    client_state &client = state();
+    const int me = client.ap->get_player_number();
+    const std::string &type = print.type;
+    std::string line;
+    try {
+        line = client.ap->render_json(print.data);
+    }
+    catch (...) {
+        line = "(unrenderable)";
+    }
+    log_printf("print: type=%s text=\"%s\"", type.empty() ? "none" : type.c_str(), line.c_str());
+
+    if ((type == "ItemSend" || type == "ItemCheat") && print.item && print.receiving) {
+        const int receiver = *print.receiving;
+        const APClient::NetworkItem &sent_item = *print.item;
+        const std::string item =
+            client.ap->get_item_name(sent_item.item, client.ap->get_player_game(receiver));
+        if (receiver == me) {
+            std::string who;
+            if (type == "ItemCheat") { who = "the server"; }
+            else if (sent_item.player != me) {
+                who = client.ap->get_player_alias(sent_item.player);
+            }
+            hud::on_notice(notice_kind::received, item, who,
+                           static_cast<long long>(sent_item.item));
+        }
+        else if (sent_item.player == me) {
+            const std::string who = client.ap->get_player_alias(receiver);
+            hud::on_notice(notice_kind::sent, item, who, 0);
+        }
+        return;
+    }
+    if (type == "Hint" && print.item && print.receiving) {
+        if (print.found && *print.found) { return; }
+        const int receiver = *print.receiving;
+        const APClient::NetworkItem &sent_item = *print.item;
+        if (receiver != me && sent_item.player != me) { return; }
+        const std::string item =
+            client.ap->get_item_name(sent_item.item, client.ap->get_player_game(receiver));
+        const std::string location = client.ap->get_location_name(
+            sent_item.location, client.ap->get_player_game(sent_item.player));
+        std::string hint = "Hint: ";
+        hint +=
+            receiver == me ? "your " + item : client.ap->get_player_alias(receiver) + "'s " + item;
+        hint += " is at ";
+        hint += sent_item.player == me
+                    ? "your " + location
+                    : client.ap->get_player_alias(sent_item.player) + "'s " + location;
+        hud::on_notice(notice_kind::hint, hint, "", 0);
+        return;
+    }
+    if (type == "Goal") {
+        std::string goal = (print.slot && *print.slot == me)
+                               ? std::string("You have completed your goal!")
+                               : (print.slot ? client.ap->get_player_alias(*print.slot)
+                                             : std::string("A player")) +
+                                     " has completed their goal";
+        hud::on_notice(notice_kind::goal, goal, "", 0);
+        return;
+    }
+    if (type == "Release" || type == "Collect") {
+        hud::on_notice(notice_kind::server, line, "", 0);
+        return;
+    }
+    if (type == "ServerChat" && print.message) {
+        std::string message = "Server: " + *print.message;
+        hud::on_notice(notice_kind::server, message, "", 0);
+        return;
+    }
+}
+
 /* Builds the APClient and wires its handlers. Returns false having reported
  * why. Client thread only. */
 bool make_client() {
@@ -511,6 +589,8 @@ bool make_client() {
         }
         if (!ids.empty()) { career::on_items(ids, first); }
     });
+    client.ap->set_print_json_handler(
+        std::function<void(const APClient::PrintJSONArgs &)>(on_print));
     return true;
 }
 

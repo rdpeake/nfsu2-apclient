@@ -78,8 +78,8 @@ void career::on_items(std::span<const long long> item_ids, int first_index) noex
  * every frame, so a career loaded or reverted is paid what it is owed. A
  * ledger above the room's count takes nothing back. The grant waits for a settled stage
  * (frame_hook::ready::stage_settled): the Career object before any profile load is the
- * exe's zeroed static, and a ledger written there pays into nothing. The
- * grant is logged.
+ * exe's zeroed static, and a ledger written there pays into nothing. The room's
+ * own "Received: Cash" notice is the player's banner; the grant is logged.
  */
 namespace career {
 namespace {

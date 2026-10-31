@@ -16,6 +16,7 @@
 #include "launch/connection.h"
 #include "lookup/game_addresses.h"
 #include "lookup/timing.h"
+#include "hud/hud.h"
 #include "core/log.h"
 #include "core/game_memory.h"
 
@@ -59,8 +60,8 @@ enum class site_state : int { undecided = 0, ours = 1, released = 2 };
 using guest_tick = void (*)(void);
 
 /* The hook and what it reports. The gate installs it and decides the site's
- * state on the game thread; the frame is the game thread's; a guest registers
- * from any thread; any thread owes work. */
+ * state on the game thread; the frame and the unlock-all guard are the game
+ * thread's; a guest registers from any thread; any thread owes work. */
 struct frame_hook_record {
     bool installed = false;
     std::atomic<site_state> site{site_state::undecided};
@@ -69,11 +70,36 @@ struct frame_hook_record {
     bool guest_running = false; /* a guest that pumps messages cannot re-enter */
     std::atomic<unsigned> guest_calls{0};
     owed_flags owed = owed_at_start(std::make_index_sequence<work_kinds>{});
+    unsigned unlock_all_cleared = 0;
+    unsigned unlock_all_told_tick = 0;
     ready level = ready::nothing;
 };
 constinit frame_hook_record g_hook;
 
 std::atomic<bool> &owed_flag(work owed) { return g_hook.owed[std::to_underlying(owed)]; }
+
+/* game::unlock_all_things opens every car at select, every cosmetic part and the parts
+ * whose availability the shop does not narrow, whatever the room has sent,
+ * so it is held at the game's own 0. ExtraOptions sets it (UnlockAllThings,
+ * F5 by default); the player is told at most every timing::unlock_all_tell_ms. */
+void unlock_all_guard() {
+    if (core::read_u8(game::unlock_all_things) <= 0) { return; }
+    if (!core::write_u8("UnlockAllThings", game::unlock_all_things, 0,
+                        core::write_log::failures_only)) {
+        return;
+    }
+
+    g_hook.unlock_all_cleared++;
+    const unsigned now = GetTickCount();
+    if (g_hook.unlock_all_told_tick &&
+        now - g_hook.unlock_all_told_tick < timing::unlock_all_tell_ms) {
+        return;
+    }
+    g_hook.unlock_all_told_tick = now;
+    log("unlock-all: cleared at=0x{:08X} count={}", game::unlock_all_things,
+        g_hook.unlock_all_cleared);
+    hud::announce("UnlockAllThings is switched off while Archipelago runs");
+}
 
 /* The highest level this frame has reached (frame_hook.h). */
 ready decide_level() {
@@ -90,9 +116,12 @@ ready decide_level() {
  * item, and the check poll runs after the steps that rebuild what it reads. */
 void frame_tick_work() {
     g_hook.ticks++;
+    unlock_all_guard();
+    hud::notice_tick();
     career::race_table_tick();
     g_hook.level = decide_level();
 
+    hud::menu_dialog_tick();
     career::apply_stage_goals();
     career::apply_item_batch();
     career::cash_grant_tick();
