@@ -121,6 +121,7 @@ void frame_tick_work() {
     career::race_table_tick();
     g_hook.level = decide_level();
 
+    hud::pin_chooser_tick();
     hud::menu_dialog_tick();
     career::apply_stage_goals();
     career::apply_item_batch();

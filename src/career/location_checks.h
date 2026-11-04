@@ -17,6 +17,20 @@ void forget_connection();
 /* Career checks queued this session, for the Details box. Any thread. */
 int checks_queued();
 
+/* `hash` is already filed in stage `stage`'s counter (0 regularWins, 1
+ * urlWins); false until the frame reaches frame_hook::ready::career_loaded. */
+bool win_filed(unsigned stage, unsigned counter, unsigned hash);
+/* The checks still open at stage `stage`, for the finale banner: gated
+ * races at that tier with a location, unsent, `excluded` aside (and of
+ * those, how many still wait for their item); plus the room's unsent sponsor
+ * slots and win counts there. */
+struct checks_left {
+    int races = 0;
+    int locked = 0;
+    int sponsor_slots = 0;
+    int wins = 0;
+};
+checks_left checks_left_at_stage(unsigned stage, unsigned excluded);
 /* A career is loaded and its stage has held since the load; read by the
  * frame's readiness (frame_hook::ready::stage_settled). */
 bool stage_settled();

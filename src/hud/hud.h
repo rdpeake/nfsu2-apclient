@@ -1,7 +1,8 @@
 /*
  * hud.h - what the player sees in the game: the free-roam HUD banner and its
- * notice queue, and the menu dialog it falls back to. The ticks run on the
- * game thread, from the frame hook, in the order it calls them.
+ * notice queue, the menu dialog it falls back to, and the shared-pin chooser
+ * with its pin banners. The ticks run on the game thread, from the frame
+ * hook, in the order it calls them.
  */
 #ifndef NFSU2_AP_HUD_H
 #define NFSU2_AP_HUD_H
@@ -21,6 +22,8 @@ void menu_dialog_tick();
 void announce(std::string_view text);
 /* launch::forget_connection's banner part: every waiting notice. */
 void forget_connection();
+/* PgUp/PgDn on a shared map pin, and the pin banners, once per frame. */
+void pin_chooser_tick();
 
 } // namespace hud
 

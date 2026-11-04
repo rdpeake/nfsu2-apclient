@@ -479,6 +479,46 @@ void career::forget_progression() {
     g_poll.logged_status.fill(-1);
 }
 
+bool career::win_filed(unsigned stage, unsigned counter, unsigned hash) {
+    const win_slots slots = win_slots_of(stage, counter);
+    if (!hash || !frame_hook::reached(frame_hook::ready::career_loaded)) { return false; }
+
+    for (unsigned i = 0; i < slots.count; i++) {
+        if (peek_u32(slots.base + i * 4) == hash) { return true; }
+    }
+    return false;
+}
+
+career::checks_left career::checks_left_at_stage(unsigned stage, unsigned excluded) {
+    checks_left left;
+    const std::span<const race> table = races();
+    for (unsigned i = 0; i < table.size(); i++) {
+        if (i == excluded || !race_is_gated(i)) { continue; }
+        if (table[i].assigned_tier != static_cast<int>(stage) || g_checks.race_sent(i) ||
+            !location_of(i)) {
+            continue;
+        }
+        left.races++;
+        if (table[i].item && !items().received(table[i].item)) { left.locked++; }
+    }
+    if (g_room.known()) {
+        for (unsigned slot = 0; slot < ids::sponsor_slots; slot++) {
+            if (g_room.has_sponsor_slot(stage, slot) && !g_checks.sponsor_slot_sent(stage, slot)) {
+                left.sponsor_slots++;
+            }
+        }
+        for (unsigned counter = 0; counter < ids::win_counters; counter++) {
+            for (unsigned win = 1; win <= ids::wins_per_counter; win++) {
+                if (g_room.has_win(stage, counter, win) &&
+                    !g_checks.win_sent(stage, counter, win)) {
+                    left.wins++;
+                }
+            }
+        }
+    }
+    return left;
+}
+
 /* A pending rebaseline is a load the poll has not read yet. */
 bool career::stage_settled() {
     return g_poll.stage_settled && !frame_hook::owes(frame_hook::work::stage_rebaseline) &&

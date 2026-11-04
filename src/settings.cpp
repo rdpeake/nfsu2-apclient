@@ -44,12 +44,16 @@ void settings::read_ini() {
     }
     g_ini.guest_tick = read_switch(file, "guest_tick", g_ini.guest_tick);
     g_ini.menu_popup = read_switch(file, "menu_popup", g_ini.menu_popup);
+    g_ini.stage_finale_banner = read_switch(file, "stage_finale_banner", g_ini.stage_finale_banner);
+    g_ini.race_name_banner = read_switch(file, "race_name_banner", g_ini.race_name_banner);
     for (const char *key : stale) {
         if (GetPrivateProfileStringA("ap", key, "", value, sizeof value, file)) {
             core::log("config: ignored key={}", key);
         }
     }
 
-    core::log("config: read host={} slot={} menu_popup={:d}", login.host, login.slot,
+    core::log("config: read host={} slot={} stage_finale_banner={:d} race_name_banner={:d} "
+              "menu_popup={:d}",
+              login.host, login.slot, g_ini.stage_finale_banner, g_ini.race_name_banner,
               g_ini.menu_popup);
 }

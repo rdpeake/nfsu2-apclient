@@ -171,8 +171,9 @@ void on_items(std::span<const long long> item_ids, int first_index) noexcept;
  * Never changes the career: a new profile in the same seed sends each check again. After
  * on_slot_data() (career/location_checks.cpp). */
 void on_checked_locations(std::span<const long long> location_ids) noexcept;
-/* Every location the room has for this slot (missing plus checked), so the stage-exit sweep
- * touches only checks that exist. After on_slot_data() (career/location_checks.cpp). */
+/* Every location the room has for this slot (missing plus checked), so the finale banner and the
+ * stage-exit sweep touch only checks that exist. After on_slot_data()
+ * (career/location_checks.cpp). */
 void on_room_locations(std::span<const long long> location_ids) noexcept;
 } // namespace career
 

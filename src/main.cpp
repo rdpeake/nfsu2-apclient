@@ -13,7 +13,8 @@
  *   items: race unlocks, Cash                            career/
  *   checks: races polled each timing::check_poll_ms; the career/location_checks.cpp
  *           network thread sends
- *   player sees: banner notices                          hud/
+ *   player sees and picks: banner notices, pin banners,  hud/
+ *           the shared-pin chooser
  *   memory, log, fixed text: used everywhere             core/
  *   every address, id, wait and pace, with its unit      lookup/
  */

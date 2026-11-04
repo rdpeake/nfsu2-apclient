@@ -16,9 +16,11 @@ struct login {
 };
 
 struct ini_values {
-    login saved_login;       /* what the window's fields start with */
-    bool guest_tick = true;  /* a guest may register for the frame hook */
-    bool menu_popup = false; /* notices outside free roam go to a menu dialog */
+    login saved_login;               /* what the window's fields start with */
+    bool guest_tick = true;          /* a guest may register for the frame hook */
+    bool menu_popup = false;         /* notices outside free roam go to a menu dialog */
+    bool stage_finale_banner = true; /* the stage finale's pin banner */
+    bool race_name_banner = true;    /* a shared pin's race-name banner */
 };
 
 /* DllMain, once. */
