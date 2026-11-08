@@ -9,6 +9,7 @@
  */
 #include "frame_hook.h"
 #include "settings.h"
+#include "parts/perf_shop.h"
 #include "career/location_checks.h"
 #include "career/race_unlocks.h"
 #include "career/races.h"
@@ -33,9 +34,10 @@ using core::log;
 
 namespace {
 
-/* stage_rebaseline starts raised (frame_hook.h). */
+/* part_grants and stage_rebaseline start raised (frame_hook.h). */
 constexpr bool starts_raised(work owed) {
     switch (owed) {
+        case work::part_grants:
         case work::stage_rebaseline:
             return true;
         case work::layout:
@@ -123,6 +125,10 @@ void frame_tick_work() {
 
     hud::pin_chooser_tick();
     hud::menu_dialog_tick();
+    /* Not gated: the part tables are parsed with the global bundle long
+     * before any career, and a part grant must land on a car the frame after
+     * a trade-in wiped it. It validates its own reads. */
+    parts::tick();
     career::apply_stage_goals();
     career::apply_item_batch();
     career::cash_grant_tick();

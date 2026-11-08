@@ -25,15 +25,19 @@ unsigned ticks();
  *   race_items        slot data, items, career reload     career::apply_item_batch
  *   stage_goals       slot data, career reload            career::apply_stage_goals
  *   career_refresh    career::apply_item_batch            career::career_refresh_tick
+ *   part_grants       items, the part map built           parts::tick
  *   stage_rebaseline  career reload, a profile load seen  career::check_poll_tick
  *   cash              slot data, items                    career::cash_grant_tick (recounts Cash)
- * stage_rebaseline: the next currentStage read is a load, not an advance, so
- * the stage-exit sweep starts over from it. stage_rebaseline starts raised. */
+ * part_grants is a flag, not a length: a reconnect replaces the item list,
+ * and a replay of the same length must still rebuild. stage_rebaseline: the
+ * next currentStage read is a load, not an advance, so the stage-exit sweep
+ * starts over from it. part_grants and stage_rebaseline start raised. */
 enum class work : unsigned {
     layout,
     race_items,
     stage_goals,
     career_refresh,
+    part_grants,
     stage_rebaseline,
     cash
 };

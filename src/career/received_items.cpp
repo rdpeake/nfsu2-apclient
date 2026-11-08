@@ -49,6 +49,7 @@ void career::on_items(std::span<const long long> item_ids, int first_index) noex
         launch::set_last_event(text.view());
     }
     log("items: received count={} index={} total={}", count, merge.at, g_items.size());
+    frame_hook::owe(frame_hook::work::part_grants);
     frame_hook::owe(frame_hook::work::cash);
     if (merge.changed) { frame_hook::owe(frame_hook::work::race_items); }
 }

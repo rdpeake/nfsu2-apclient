@@ -2,8 +2,8 @@
  * test_main.cpp - host tests for the client's pure code, built with the native
  * compiler (not mingw): crc32_add, the .APUNLOCK parser, and the id
  * encoders/decoder, against vectors generated from the apworld's own Python
- * (tests/gen_vectors.py); the log ring; the layout pass's per-record decision
- * across a reconnect.
+ * (tests/gen_vectors.py); the performance-part grant step; the log ring; the
+ * layout pass's per-record decision across a reconnect.
  *
  *   tests/run.sh
  */
@@ -20,6 +20,7 @@
 #include "career/checks_sent.h"
 #include "core/log.h"
 #include "career/race_layout.h"
+#include "parts/perf_part_grant.h"
 #include "core/log_ring.h"
 
 static int g_fail, g_pass;
@@ -270,6 +271,24 @@ static void test_ids(void) {
     }
 }
 
+/* The progressive order the shop layer applies: rank within category in
+ * ascending catalogue order (perf_shop.cpp perf_map_build). */
+static void test_prog_order(void) {
+    char line[512], kind[32];
+    int rank[16] = {0};
+    FILE *f = open_vec("ids.txt", "r");
+    if (!f) { return; }
+    while (fgets(line, sizeof line, f)) {
+        int idx, cat, ord;
+        if (sscanf(line, "%31s", kind) != 1 || strcmp(kind, "prog_order")) { continue; }
+        sscanf(line, "%*s %d %d %d", &idx, &cat, &ord);
+        CHECK(cat >= 0 && cat < 16, "category %d", cat);
+        if (cat < 0 || cat >= 16) { continue; }
+        CHECK(++rank[cat] == ord, "part %d: apworld copy %d, client rank %d", idx, ord, rank[cat]);
+    }
+    fclose(f);
+}
+
 /* ---- .APUNLOCK --------------------------------------------------------- */
 static void test_apunlock(const char *base) {
     char name[256], line[512], kind[32];
@@ -466,6 +485,162 @@ static void test_checked_before_parse(void) {
     CHECK(!listed.unchanged && room.known(), "the first listing after a Connect is written");
 }
 
+/* ---- the performance-part grant step ------------------------------------ */
+static int mask_eq(const parts::part_mask &m, unsigned a, unsigned b, unsigned c, unsigned d) {
+    return m[0] == a && m[1] == b && m[2] == c && m[3] == d;
+}
+
+/* An every-car grant (`career`): the bit in every slot's granted mask. */
+static void grant_all(std::array<parts::part_mask, 5> &owned, std::size_t word, unsigned bit) {
+    for (parts::part_mask &slot : owned) { slot[word] |= bit; }
+}
+
+/* The fit rule: a part is left off when the car owns a better grade of its
+ * conflict group, so arrival order never downgrades a car. Turbo 26/27/28
+ * clear each other, as the shipped catalogue does. */
+static void test_perf_fit_order(void) {
+    parts::part_mask owned{};
+    int t26[5] = {27, 28, -1, 0, 0};
+    int t27[5] = {26, 28, -1, 0, 0};
+    int t28[5] = {26, 27, -1, 0, 0};
+    int free_part[5] = {-1, 0, 0, 0, 0};
+
+    owned = {};
+    owned[0] = 1u << 28;
+    CHECK(parts::fit_ok(28, owned, t28), "the best grade fits");
+    owned[0] |= 1u << 26;
+    CHECK(!parts::fit_ok(26, owned, t26), "a lower grade after a better one is left off");
+    owned[0] |= 1u << 27;
+    CHECK(!parts::fit_ok(27, owned, t27), "a middle grade after the best is left off");
+    owned = {};
+    owned[0] = (1u << 26) | (1u << 27);
+    CHECK(!parts::fit_ok(26, owned, t26) && parts::fit_ok(27, owned, t27),
+          "one batch fits only its best grade");
+    owned[0] |= 1u << 28;
+    CHECK(parts::fit_ok(28, owned, t28), "a better grade arriving later fits");
+    CHECK(parts::fit_ok(30, owned, free_part), "a part with no group always fits");
+}
+
+static void test_perf_grant(void) {
+    std::array<parts::part_mask, 5> owned{};
+    std::array<parts::part_mask, 5> car{}, added{};
+    std::array<unsigned char, 5> occ = {1, 1, 0, 1, 0};
+    parts::grant_outcome step;
+
+    /* Nothing granted: nothing moves. */
+    step = parts::grant_step(owned, car, occ, 0, added);
+    CHECK(!step.any_added && !parts::any_part(step.frontend), "empty grant adds nothing");
+
+    /* One every-car part arrives: it is added to every occupied car, and
+     * only it. */
+    grant_all(owned, 0, 1u << 3);
+    step = parts::grant_step(owned, car, occ, 1, added);
+    CHECK(step.any_added, "a new part is added");
+    for (std::size_t slot = 0; slot < 5; slot++) {
+        CHECK(occ[slot] ? mask_eq(added[slot], 8, 0, 0, 0) : mask_eq(added[slot], 0, 0, 0, 0),
+              "slot %zu added %08x", slot, added[slot][0]);
+    }
+    CHECK(mask_eq(step.frontend, 8, 0, 0, 0), "frontend fits the new part");
+
+    /* The next frame: nothing new, nothing fitted. A part the player took
+     * off keeps its owned bit, so this is also the "removed part" case. */
+    step = parts::grant_step(owned, car, occ, 1, added);
+    CHECK(!step.any_added && !parts::any_part(step.frontend),
+          "a part already owned is never re-added");
+
+    /* A second part: only it is added; the first is not re-fitted. */
+    grant_all(owned, 2, 1u << 1);
+    step = parts::grant_step(owned, car, occ, 0, added);
+    CHECK(step.any_added && mask_eq(added[0], 0, 0, 2, 0) && mask_eq(added[3], 0, 0, 2, 0),
+          "second grant adds only the second part");
+    CHECK(mask_eq(step.frontend, 0, 0, 2, 0), "frontend fits only the second part");
+
+    /* A trade-in in slot 3 wipes its record; the active car is slot 0. The
+     * new car gets every granted part; the frontend (slot 0) gets nothing. */
+    car[3][0] = car[3][1] = car[3][2] = car[3][3] = 0;
+    step = parts::grant_step(owned, car, occ, 0, added);
+    CHECK(step.any_added && mask_eq(added[3], 8, 0, 2, 0) && mask_eq(added[0], 0, 0, 0, 0),
+          "trade-in: only the new car gains");
+    CHECK(!parts::any_part(step.frontend), "trade-in on another slot leaves the frontend alone");
+
+    /* The same with the trade-in car active: its parts go to the frontend. */
+    car[3][0] = car[3][2] = 0;
+    step = parts::grant_step(owned, car, occ, 3, added);
+    CHECK(mask_eq(step.frontend, 8, 0, 2, 0), "trade-in on the active slot fits the frontend");
+
+    /* Active slot unknown: only what EVERY occupied car gained. */
+    car[1][0] = 0;                /* one car lost part 3 */
+    grant_all(owned, 1, 1u << 7); /* and a new part */
+    step = parts::grant_step(owned, car, occ, -1, added);
+    CHECK(mask_eq(added[1], 8, 0x80, 0, 0) && mask_eq(added[0], 0, 0x80, 0, 0),
+          "unknown active: per-car adds");
+    CHECK(mask_eq(step.frontend, 0, 0x80, 0, 0),
+          "unknown active: frontend gets the common part only");
+
+    /* An empty slot has granted bits withdrawn and gains nothing. */
+    car[2][0] = 8 | 1;
+    car[2][1] = 0x80;
+    step = parts::grant_step(owned, car, occ, 2, added);
+    CHECK(mask_eq(car[2], 1, 0, 0, 0) && mask_eq(added[2], 0, 0, 0, 0),
+          "empty slot: granted bits withdrawn, others kept");
+    CHECK(!parts::any_part(step.frontend), "empty active slot: frontend gets nothing");
+}
+
+/* `per_car`: each slot has its own granted mask. */
+static void test_perf_grant_slots(void) {
+    std::array<parts::part_mask, 5> owned{};
+    std::array<parts::part_mask, 5> car{}, added{};
+    std::array<unsigned char, 5> occ = {1, 1, 0, 0, 0};
+    parts::grant_outcome step;
+
+    /* A part for slot 1 goes to slot 1's car only. */
+    owned[1][0] |= 1u << 5;
+    step = parts::grant_step(owned, car, occ, 0, added);
+    CHECK(step.any_added && mask_eq(added[1], 0x20, 0, 0, 0) && mask_eq(added[0], 0, 0, 0, 0),
+          "slot item: only its slot gains");
+    CHECK(mask_eq(car[0], 0, 0, 0, 0), "slot item: other cars untouched");
+    CHECK(!parts::any_part(step.frontend),
+          "slot item for another slot: the frontend (slot 0) gets nothing");
+
+    /* A part for slot 2, which has no car yet: held, nothing written. */
+    owned[2][1] |= 1u << 2;
+    step = parts::grant_step(owned, car, occ, 0, added);
+    CHECK(!step.any_added && mask_eq(car[2], 0, 0, 0, 0) && mask_eq(added[2], 0, 0, 0, 0),
+          "empty slot: its part is held");
+
+    /* A car arrives in slot 2, and is driven: it gets the held part, and the
+     * frontend fits it. */
+    occ[2] = 1;
+    step = parts::grant_step(owned, car, occ, 2, added);
+    CHECK(step.any_added && mask_eq(added[2], 0, 4, 0, 0) && mask_eq(car[2], 0, 4, 0, 0),
+          "held part applied when a car occupies the slot");
+    CHECK(mask_eq(step.frontend, 0, 4, 0, 0),
+          "held part fitted on the frontend for the active slot");
+    CHECK(mask_eq(added[0], 0, 0, 0, 0) && mask_eq(added[1], 0, 0, 0, 0),
+          "held part goes nowhere else");
+
+    /* A trade-in in slot 1 rebuilds the record: the slot's parts go to the
+     * new car, because they belong to the slot. */
+    car[1][0] = car[1][1] = car[1][2] = car[1][3] = 0;
+    step = parts::grant_step(owned, car, occ, 0, added);
+    CHECK(step.any_added && mask_eq(added[1], 0x20, 0, 0, 0) && mask_eq(car[1], 0x20, 0, 0, 0),
+          "trade-in keeps the slot's parts");
+    CHECK(mask_eq(added[2], 0, 0, 0, 0), "trade-in: other slots unchanged");
+
+    /* An every-car grant on top reaches every occupied slot, and each slot
+     * keeps its own parts. */
+    for (parts::part_mask &slot : owned) { slot[3] |= 1u; }
+    step = parts::grant_step(owned, car, occ, -1, added);
+    CHECK(mask_eq(added[0], 0, 0, 0, 1) && mask_eq(added[1], 0, 0, 0, 1) &&
+              mask_eq(added[2], 0, 0, 0, 1),
+          "every-car grant reaches every occupied slot");
+    CHECK(mask_eq(car[0], 0, 0, 0, 1) && mask_eq(car[1], 0x20, 0, 0, 1) &&
+              mask_eq(car[2], 0, 4, 0, 1),
+          "each slot keeps its own parts");
+    CHECK(mask_eq(step.frontend, 0, 0, 0, 1), "unknown active: the frontend gets the common part");
+    CHECK(mask_eq(car[3], 0, 0, 0, 0) && mask_eq(car[4], 0, 0, 0, 0), "empty slots hold nothing");
+}
+
 /* ---- the layout pass's per-record decision ------------------------------
  * One gated record through a session: read at its assigned tier and parked,
  * re-read parked, granted by its item, then read again by a second layout
@@ -568,7 +743,11 @@ int main(int argc, char **argv) {
 
     test_crc32();
     test_ids();
+    test_prog_order();
     test_path_and_charset();
+    test_perf_grant();
+    test_perf_fit_order();
+    test_perf_grant_slots();
     test_layout_decide();
     test_logring();
     for (i = 0; i < sizeof files / sizeof files[0]; i++) { test_apunlock(files[i]); }
