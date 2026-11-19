@@ -7,6 +7,8 @@
 
 #include "career/checks_sent.h"
 
+#include <string_view>
+
 namespace career {
 
 /* What this connection has sent or the server lists, and what the room has. */
@@ -16,6 +18,10 @@ const room_locations &room();
 void forget_connection();
 /* Career checks queued this session, for the Details box. Any thread. */
 int checks_queued();
+/* Reads this seed's pending part checks (pending_part_checks.h) from
+ * `seed_folder`, drops the ones the server has listed and queues the rest.
+ * Launch gate, before release. */
+void resume_pending_part_checks(std::string_view seed_folder);
 
 /* `hash` is already filed in stage `stage`'s counter (0 regularWins, 1
  * urlWins); false until the frame reaches frame_hook::ready::career_loaded. */

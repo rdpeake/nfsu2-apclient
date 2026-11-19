@@ -491,7 +491,8 @@ bool make_client() {
     }
 
     /* A location is checked once the server lists it: Connected's list, then each RoomUpdate,
-     * which lists our own sends back. */
+     * which lists our own sends back, so a pending part check is confirmed as soon as the server
+     * has it. */
     client.ap->set_receive_own_locations(true);
     client.ap->set_socket_connected_handler([] { on_status(status::connecting, "socket-open"); });
     client.ap->set_socket_error_handler([](const std::string &e) {
@@ -551,7 +552,18 @@ bool make_client() {
                     requeued++;
                 }
             }
-            log_printf("client: requeued count=%lu", static_cast<unsigned long>(requeued));
+            /* Part checks a previous process queued that the server never listed. */
+            std::array<long long, career::pending_part_locations_max> pending{};
+            const size_t pending_count = career::pending_part_locations(pending);
+            size_t pending_requeued = 0;
+            for (size_t i = 0; i < pending_count; i++) {
+                if (!done.count(pending[i]) && client.checks_held.insert(pending[i]).second) {
+                    pending_requeued++;
+                }
+            }
+            log_printf("client: requeued count=%lu pending=%lu",
+                       static_cast<unsigned long>(requeued),
+                       static_cast<unsigned long>(pending_requeued));
         }
 
         client.ap->StatusUpdate(APClient::ClientStatus::PLAYING);

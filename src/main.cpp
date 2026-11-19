@@ -7,12 +7,13 @@
  *   hold main() until connected and the seed is on disk  launch/launch_gate.cpp,
  *                                                        launch/connect_window.cpp
  *   network thread: apclientpp, via network_thread.h     network_thread.cpp, launch/connection.cpp
- *   arm: seed files, unlock file, frame hook             launch/launch_gate.cpp (calls
- *                                                        frame_hook.cpp)
+ *   arm: seed files, unlock file, shop hooks, frame hook launch/launch_gate.cpp (calls
+ *                                                        parts/perf_shop_hooks.cpp, frame_hook.cpp)
  *   every frame, on the game thread: owed work, in order frame_hook.cpp
  *   items: race unlocks, parts, Cash                     career/, parts/
- *   checks: races polled each timing::check_poll_ms; the career/location_checks.cpp
- *           network thread sends
+ *   checks: races polled each timing::check_poll_ms, a   career/location_checks.cpp,
+ *           shop check queued at purchase; the network   parts/perf_shop.cpp
+ *           thread sends
  *   player sees and picks: banner notices, pin banners,  hud/
  *           the shared-pin chooser
  *   memory, log, fixed text: used everywhere             core/
@@ -49,6 +50,10 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
               network::available() ? "present" : "absent", network::id_scheme_version,
               network::id_scheme_hash, network::slot_data_version);
     settings::read_ini();
+#ifdef NFSU2_AP_DIAG
+    core::log("startup: diagnostic-build perf_probe={:d} perf_takeover={:d}",
+              settings::ini().perf_probe, settings::ini().perf_takeover);
+#endif
 
     /* The gate must be in place before main() runs, and DllMain is the only
      * place where that is true. Everything that allocates, threads or blocks

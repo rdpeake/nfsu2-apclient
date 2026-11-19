@@ -12,7 +12,8 @@
  *   1. three operands the engine reads once during init: the save-folder
  *      leaf and both GLOBALB bundle names, redirected to the per-seed files;
  *   2. loading the .APUNLOCK beside the bundle;
- *   3. the per-frame hook, which also runs the check poll (cannot be undone,
+ *   3. the performance shop's hooks (can be undone);
+ *   4. the per-frame hook, which also runs the check poll (cannot be undone,
  *      so it goes last).
  * Any refusal reverts what was written, disconnects, and starts the game
  * unmodified with the reason on screen. Once armed, the seed's save folder
@@ -32,6 +33,7 @@
 #include "launch/seed_save_folder.h"
 #include "frame_hook.h"
 #include "network_thread.h"
+#include "parts/perf_shop_hooks.h"
 #include "career/location_checks.h"
 #include "career/unlock_file.h"
 #include "core/path_names.h"
@@ -302,13 +304,20 @@ bool arm() {
     /* Before the frame hook starts the check poll. */
     career::forget_progression();
 
+    if (!parts::arm()) {
+        return refuse_arming("The performance shop hooks could not be installed.");
+    }
+
     if (!frame_hook::install()) {
+        parts::disarm();
         return refuse_arming("The per-frame hook at 0x{:08X} could not be installed.",
                              game::frame_hook_site);
     }
-    /* Not part of arming: a failure here costs a movie, not the seed. */
-    prepare_seed_folder(g_gate.checked.save_leaf.view(), g_gate.checked.stem.view(),
-                        connected_slot());
+    /* Not part of arming: a failure here costs a movie and the pending part
+     * checks' file, not the seed. */
+    const std::optional<path_text> seed_folder = prepare_seed_folder(
+        g_gate.checked.save_leaf.view(), g_gate.checked.stem.view(), connected_slot());
+    if (seed_folder) { career::resume_pending_part_checks(seed_folder->view()); }
     return true;
 }
 

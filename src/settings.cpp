@@ -43,6 +43,10 @@ void settings::read_ini() {
         core::log("config: ignored key=password");
     }
     g_ini.guest_tick = read_switch(file, "guest_tick", g_ini.guest_tick);
+#ifdef NFSU2_AP_DIAG
+    g_ini.perf_takeover = read_switch(file, "perf_takeover", g_ini.perf_takeover);
+    g_ini.perf_probe = read_switch(file, "perf_probe", g_ini.perf_probe);
+#endif
     g_ini.menu_popup = read_switch(file, "menu_popup", g_ini.menu_popup);
     g_ini.stage_finale_banner = read_switch(file, "stage_finale_banner", g_ini.stage_finale_banner);
     g_ini.race_name_banner = read_switch(file, "race_name_banner", g_ini.race_name_banner);

@@ -22,8 +22,8 @@ trap 'rm -rf "$OUT"' EXIT
 # shellcheck disable=SC2086
 "$HOSTCXX" $HOST_FLAGS \
     tests/test_client.cpp src/launch/seed_paths.cpp src/hud/notice_queue.cpp src/hud/banner_timing.cpp \
-    src/launch/connection_refused.cpp src/career/unlock_file.cpp \
-    src/core/fixed_text.cpp src/launch/slot_data.cpp \
+    src/launch/connection_refused.cpp src/career/unlock_file.cpp src/career/pending_part_checks.cpp \
+    src/parts/purchase_checks.cpp src/core/fixed_text.cpp src/launch/slot_data.cpp \
     -o "$OUT/apclient_client_tests"
 "$OUT/apclient_client_tests"
 TP=third_party

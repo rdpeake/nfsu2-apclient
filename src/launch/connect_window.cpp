@@ -19,6 +19,8 @@
 #include "launch/launch_gate.h"
 #include "settings.h"
 #include "network_thread.h"
+#include "parts/perf_shop.h"
+#include "parts/perf_shop_hooks.h"
 #include "career/race_unlocks.h"
 #include "career/received_items.h"
 #include "career/location_checks.h"
@@ -66,7 +68,11 @@ struct login_fields {
 
 struct window_record {
     std::atomic<HWND> window{nullptr};
+#ifdef NFSU2_AP_DIAG
+    bool details = true; /* the Details box: the shop's counters */
+#else
     bool details = false;
+#endif
     bool saved_fields = false;     /* this connection's fields are in the ini */
     bool status_panel_on = false;  /* the window has switched to the status panel */
     bool final_message_on = false; /* ...or to a final message that must not be redrawn */
@@ -76,12 +82,38 @@ constinit window_record g_window;
 
 using window_text = fixed_text<2400>;
 
+/* The shop's call counters, behind the Details box. "rows" are calls into
+ * the taken slots (action/painter/greyer, then how many AP answered), so
+ * "never ran" and "ran and did nothing" can be told apart. */
 void append_details(window_text &text) {
+    const parts::shop_counters &counters = parts::counters();
     const seed_settings &seed = launch::seed();
     text.append(
         "\r\n\r\nseed {}, order {}: {} gated races, {} applied, {} checks queued this session.\r\n",
         seed.hash, seed.race_order, career::loaded_unlock_file().gated_count,
         career::races_applied(), career::checks_queued());
+    text.append("shop: {}{}{}, rows {}/{}/{} (ours {}/{}/{}), members {}, messages {}, "
+                "avail-narrowed {}, pkg {} (ours {}, {} bought), labels {}/{}; {} buys; "
+                "refused {} cash, {} bought, {} busy, {} unkeyed; {}/{} received.",
+                seed.perf_on ? "GOVERNED" : "off", seed.perf_per_car ? " per-car" : "",
+                parts::shop_taken() ? "" : (seed.perf_on ? " NOT-TAKEN" : ""),
+                counters.action_calls.load(), counters.paint_calls.load(),
+                counters.grey_calls.load(), counters.actions_answered.load(),
+                counters.paints_answered.load(), counters.greys_answered.load(),
+                counters.member_paint_calls.load(), counters.message_calls.load(),
+                counters.availability_narrowed.load(), counters.package_action_calls.load(),
+                counters.package_actions_answered.load(), counters.package_purchases.load(),
+                career::loaded_unlock_file().label_count, counters.labelled.load(),
+                counters.purchases.load(), counters.refused_cash.load(),
+                counters.refused_bought.load(), counters.refused_busy.load(),
+                counters.unkeyed.load(), parts::granted_parts(), parts::grant_total());
+#ifdef NFSU2_AP_DIAG
+    /* Vanilla transactions seen in a shop; 0 for governed parts. */
+    text.append("\r\nprobe in shop: buy {} pkg {} fit {}/{} owned {} VIOLATIONS {}.",
+                counters.vanilla_purchases.load(), counters.vanilla_package_purchases.load(),
+                counters.vanilla_installs.load(), counters.vanilla_group_installs.load(),
+                counters.vanilla_owned_writes.load(), counters.vanilla_owned_violations.load());
+#endif
 }
 
 void enable_login(HWND window, BOOL on) {

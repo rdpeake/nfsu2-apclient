@@ -5,8 +5,10 @@
  * checks (launch/slot_data.cpp), the banner's notice queue and pin counter
  * line (hud/notice_queue.cpp) with the counter a race's win files into
  * (career/races.h), the banner timing (hud/banner_timing.cpp), the
- * received-item merge (career/item_list.h); and the Win32 stub the
- * host-tested units build against (tests/win32/windows.h).
+ * received-item merge (career/item_list.h), the pending part checks
+ * (career/pending_part_checks.cpp) and the shop's refund text
+ * (parts/purchase_checks.cpp); and the Win32 stub the host-tested units
+ * build against (tests/win32/windows.h).
  *
  *   tests/run.sh
  */
@@ -29,6 +31,8 @@
 #include "hud/banner_timing.h"
 #include "career/unlock_file.h"
 #include "career/item_list.h"
+#include "career/pending_part_checks.h"
+#include "parts/purchase_checks.h"
 #include "lookup/timing.h"
 #include "core/bounded_queue.h"
 #include "core/exclusive_lock.h"
@@ -309,6 +313,25 @@ static void test_refusal(void) {
     out = launch::connection_refused_text(" ,InvalidGame, ", "Z\xC3\xA9");
     CHECK(out.view() == "The room refused slot \"Z?\". That slot belongs to a different game.",
           "%s", out.c_str());
+}
+
+/* ---- the shop's refund dialog --------------------------------------------- */
+static void test_refund_text(void) {
+    using parts::purchase_checks;
+    core::fixed_text<96> out =
+        parts::refund_dialog_text("Sway Bars (Bob)", purchase_checks::offline);
+    CHECK(out.view() == "Sway Bars (Bob): not connected, refunded.", "%s", out.c_str());
+    out = parts::refund_dialog_text("Package", purchase_checks::queue_full);
+    CHECK(out.view() == "Package: send queue full, refunded.", "%s", out.c_str());
+    out = parts::refund_dialog_text("Sway Bars", purchase_checks::queued);
+    CHECK(out.view().empty(), "%s", out.c_str());
+    /* The dialog uses its text as a format: no placeholder survives a name. */
+    out = parts::refund_dialog_text("100%$d off \xC3\xA9", purchase_checks::offline);
+    CHECK(out.view() == "100??d off ?: not connected, refunded.", "%s", out.c_str());
+    /* A name is cut at 60 characters; the reason is always whole. */
+    out = parts::refund_dialog_text(std::string(80, 'x'), purchase_checks::queue_full);
+    CHECK(out.view() == std::string(60, 'x') + ": send queue full, refunded.", "%s", out.c_str());
+    CHECK(parts::purchase_checks_name(purchase_checks::queue_full) == "queue-full", "name");
 }
 
 /* ---- banner_step: when the banner may take a notice -------------------------- */
@@ -781,17 +804,111 @@ static void test_win32_stub(void) {
     CHECK(win32_stub::lock_misuses == 0, "no lock misuse");
 }
 
+/* ---- the pending part checks (career/pending_part_checks.cpp) ------------- */
+static void test_pending_part_checks(void) {
+    using career::pending_part_checks;
+    const std::string folder = "C:\\Saves\\Slot_3fa9c0d1";
+    const std::string file = folder + "\\Archipelago pending checks.txt";
+    win32_stub::files.clear();
+    win32_stub::lock_misuses = 0;
+    static pending_part_checks held;
+
+    /* Before the folder is known: held, not saved. */
+    const std::array<long long, 2> first = {1003005, 1003007};
+    CHECK(held.add(first) && held.contains(1003005) && held.contains(1003007) &&
+              !held.contains(1003006),
+          "held before load");
+    CHECK(win32_stub::files.empty(), "nothing saved before load");
+
+    /* No file yet: what was added stays, and the file is written. */
+    CHECK(held.load(folder) == 0, "absent file reads nothing");
+    CHECK(win32_stub::files[file] == "1003005\r\n1003007\r\n", "saved on load: %s",
+          win32_stub::files[file].c_str());
+
+    /* A duplicate is held once; a new one is saved. */
+    const std::array<long long, 2> again = {1003007, 1003100};
+    CHECK(held.add(again) && win32_stub::files[file] == "1003005\r\n1003007\r\n1003100\r\n",
+          "add saves: %s", win32_stub::files[file].c_str());
+
+    /* The server's list drops what it has; one it does not hold changes nothing. */
+    const std::array<long long, 3> checked = {1003007, 2000, 1003005};
+    CHECK(held.confirm(checked) == 2 && !held.contains(1003007) && held.contains(1003100),
+          "confirm drops the listed");
+    CHECK(win32_stub::files[file] == "1003100\r\n", "confirm saves: %s",
+          win32_stub::files[file].c_str());
+    win32_stub::fail_next_write = true;
+    const std::array<long long, 1> foreign = {2000};
+    CHECK(held.confirm(foreign) == 0 && win32_stub::fail_next_write, "nothing confirmed: no write");
+    win32_stub::fail_next_write = false;
+
+    std::array<long long, 4> copied{};
+    CHECK(held.copy(copied) == 1 && copied[0] == 1003100, "copy");
+
+    /* Replaced whole or not at all: a failed write or move keeps the old file. */
+    const std::array<long long, 1> more = {1003200};
+    win32_stub::fail_next_write = true;
+    held.add(more);
+    CHECK(win32_stub::files[file] == "1003100\r\n" && !win32_stub::files.count(file + ".tmp"),
+          "failed write: old file kept, no temporary");
+    CHECK(held.contains(1003200), "a failed save still holds the check");
+    win32_stub::fail_next_move = true;
+    const std::array<long long, 1> more2 = {1003300};
+    held.add(more2);
+    CHECK(win32_stub::files[file] == "1003100\r\n" && !win32_stub::files.count(file + ".tmp"),
+          "failed move: old file kept, no temporary");
+    const std::array<long long, 1> more3 = {1003400};
+    held.add(more3);
+    CHECK(win32_stub::files[file] == "1003100\r\n1003200\r\n1003300\r\n1003400\r\n",
+          "the next save writes them all: %s", win32_stub::files[file].c_str());
+
+    /* A later process reads the file: bad lines are skipped, duplicates held once. */
+    static pending_part_checks next;
+    win32_stub::files[file] = "1003100\r\n\r\nnot a number\r\n-5\r\n1003100\n1003500";
+    CHECK(next.load(folder) == 3 && next.contains(1003100) && next.contains(1003500) &&
+              next.copy(copied) == 2,
+          "parsed");
+    CHECK(win32_stub::files[file] == "1003100\r\n1003500\r\n", "rewritten clean: %s",
+          win32_stub::files[file].c_str());
+
+    /* Full: every check a seed can have fits, one more does not. */
+    static pending_part_checks full;
+    std::array<long long, pending_part_checks::capacity + 1> every{};
+    for (std::size_t i = 0; i < every.size(); i++) {
+        every[i] = 5000000 + static_cast<long long>(i);
+    }
+    CHECK(full.add(std::span(every).first(pending_part_checks::capacity)), "capacity fits");
+    const std::array<long long, 1> one_more = {every.back()};
+    CHECK(!full.add(one_more) && !full.contains(every.back()), "past capacity refused");
+
+    /* A folder too long for the file name: held, never saved. */
+    static pending_part_checks deep;
+    const std::string long_folder(MAX_PATH - 20, 'f');
+    CHECK(deep.load(long_folder) == 0 && deep.add(first) && deep.contains(1003005), "too long");
+    bool written = false;
+    for (const auto &named : win32_stub::files) {
+        written = written || named.first.starts_with(long_folder);
+    }
+    CHECK(!written, "too long: nothing written");
+
+    CHECK(win32_stub::lock_misuses == 0 && win32_stub::open_handles == 0,
+          "locks paired, handles closed (%d misuses, %d open)", win32_stub::lock_misuses,
+          win32_stub::open_handles);
+    win32_stub::files.clear();
+}
+
 int main(void) {
     test_seed_paths();
     test_fixed_text();
     test_notify();
     test_refusal();
+    test_refund_text();
     test_banner();
     test_banner_gate();
     test_pin_counter();
     test_item_list();
     test_slot_data();
     test_win32_stub();
+    test_pending_part_checks();
     test_core();
     printf("client: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

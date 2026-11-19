@@ -4,6 +4,8 @@
 #
 #   ./build_ap.sh            the shipped build: TLS (wss://) via OpenSSL
 #   ./build_ap.sh --no-tls   ws:// only; needs no OpenSSL
+#   ./build_ap.sh --diag     adds the shop probes and the perf_takeover switch
+#                            (NFSU2_AP_DIAG); for development, not for play
 #
 # Run ./fetch_ap_deps.sh first. Without third_party/apclientpp the client half
 # is built as a stub that reports status::disabled and never releases the launch
@@ -43,11 +45,13 @@ set -e
 cd "$(dirname "$0")"
 
 TLS=1
+DIAG=0
 for a in "$@"; do
     case "$a" in
         --no-tls) TLS=0 ;;
         --tls)    TLS=1 ;;
-        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        --diag)   DIAG=1 ;;
+        -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "! unknown option: $a" >&2; exit 2 ;;
     esac
 done
@@ -97,6 +101,7 @@ fi
 
 . tools/strict_warnings.sh
 GAME_FLAGS="-std=c++23 -fno-exceptions -fno-rtti -O2 -m32 $STRICT_WARNINGS -isystem include -Isrc"
+[ "$DIAG" = 1 ] && GAME_FLAGS="$GAME_FLAGS -DNFSU2_AP_DIAG"
 
 echo "=== src/*.cpp src/*/*.cpp (game side, C++ without exceptions) ==="
 for f in src/*.cpp src/*/*.cpp; do
@@ -119,7 +124,7 @@ echo "=== link ==="
 "$OBJCOPY" --strip-all nfsu2_ap.debug.dll nfsu2_ap.asi
 
 ls -l nfsu2_ap.debug.dll nfsu2_ap.asi
-echo "built nfsu2_ap.asi: TLS=$TLS client=$([ "$CLIENT" = 1 ] && echo present || echo STUB)"
+echo "built nfsu2_ap.asi: TLS=$TLS diag=$DIAG client=$([ "$CLIENT" = 1 ] && echo present || echo STUB)"
 
 # ---- import audit -------------------------------------------------------
 # The DLL may import only system libraries and the CRT - nothing game-related
@@ -142,7 +147,7 @@ echo "import audit: ok"
 #     atexit registration: the crash filter runs on the faulting thread, which
 #     may hold the CRT heap's lock; a frame must not fail on a full heap;
 #   - a libstdc++ or runtime symbol outside the allowed set below.
-# The frame path is everything the frame hook calls:
+# The frame path is everything the frame hook and the shop hooks call:
 # src/frame_hook.cpp, core/, hud/, career/, parts/, settings.cpp,
 # and launch/connection.cpp, connect_window.cpp and slot_data.cpp. The rest
 # of launch/ and main.cpp run before the first frame or on their own threads.

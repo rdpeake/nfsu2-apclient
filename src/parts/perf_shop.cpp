@@ -1,16 +1,23 @@
 /*
  * perf_shop.cpp - the performance shop's Archipelago state.
  *
- * The part's item is the part: grant_tick, the only writer of part state,
- * owns and fits it once per car (perf_part_grant.h).
+ * The shop sells with the game's own availability, and a purchase is a
+ * check that grants nothing (perf_shop_screens.cpp). The part's item is the
+ * part: grant_tick, the only writer of part state, owns and fits it once per
+ * car (perf_part_grant.h). The garage (currentCarCustomizeMode == 1, same
+ * screen) is vanilla.
  *
  * Nothing here is a table of ours: which catalogue index belongs to which
  * (category, level) is read out of bin34A15, the table the engine parsed.
  */
 #include "parts/perf_shop.h"
 #include "parts/perf_part_grant.h"
+#include "career/pending_part_checks.h"
+#include "parts/perf_shop_hooks.h"
+#include "career/location_checks.h"
 #include "career/received_items.h"
 #include "frame_hook.h"
+#include "network_thread.h"
 #include "lookup/archipelago_ids.h"
 #include "launch/connection.h"
 #include "core/game_memory.h"
@@ -64,6 +71,7 @@ struct perf_state {
     std::atomic<int> granted_parts{0};
 };
 constinit perf_state g_perf;
+constinit shop_counters g_counters;
 
 /* ---- the map, off the engine's own parse ------------------------------- */
 struct part_group_table {
@@ -336,11 +344,45 @@ void grant_tick() {
     }
 }
 
+/* The check's latch, or a check still pending from an earlier process: not
+ * ours is never a check. */
+bool part_sent(unsigned part, int slot) {
+    if (!governed(part)) { return true; }
+    const bool per_car = launch::seed().perf_per_car;
+    const bool slot_known = slot >= 0 && slot < static_cast<int>(car_slots);
+    if (per_car && !slot_known) { return true; }
+
+    const bool latched = per_car ? career::checks().perf_car_sent(static_cast<unsigned>(slot), part)
+                                 : career::checks().perf_sent(part);
+    const std::optional<long long> offset = check_offset(part, slot);
+    return latched ||
+           (offset && career::pending_checks().contains(launch::seed().location_base + *offset));
+}
+
 } // namespace
 } // namespace parts
 
+parts::shop_counters &parts::counters() { return g_counters; }
+
 bool parts::governed(unsigned part) {
     return g_perf.map_ok && part < ids::catalogue_parts && g_perf.category[part] < perf_categories;
+}
+
+std::optional<long long> parts::check_offset(unsigned part, int slot) {
+    if (!launch::seed().perf_per_car) { return ids::perf_part_location(part); }
+    if (slot < 0 || slot >= static_cast<int>(car_slots)) { return std::nullopt; }
+    return ids::perf_part_car_location(static_cast<unsigned>(slot), part);
+}
+
+/* Answered from the masks, so it lags a new item by at most one frame. */
+std::optional<bool> parts::part_received(unsigned part, int slot) {
+    if (!launch::seed().perf_on || launch::seed().item_base <= 0 || !governed(part)) {
+        return std::nullopt;
+    }
+    const part_mask &mask = (slot >= 0 && slot < static_cast<int>(car_slots))
+                                ? g_perf.owned[static_cast<std::size_t>(slot)]
+                                : g_perf.owned_all;
+    return has_part(mask, part);
 }
 
 int parts::granted_parts() { return g_perf.granted_parts; }
@@ -365,6 +407,78 @@ int parts::active_slot() {
         if (peek_u32(car_record(slot) + car::slot_hash) == want) { return static_cast<int>(slot); }
     }
     return -1;
+}
+
+parts::purchase_checks parts::queue_purchase_checks(std::span<const unsigned> bought_parts,
+                                                    int slot, int charged) {
+    const launch::seed_settings &seed = launch::seed();
+    std::array<unsigned, part_group::max_members> parts_to_send{};
+    std::array<long long, part_group::max_members> locations{};
+    std::size_t count = 0;
+
+    if (!seed.perf_on || seed.location_base <= 0) { return purchase_checks::queued; }
+    if (seed.perf_per_car && (slot < 0 || slot >= static_cast<int>(car_slots))) {
+        return purchase_checks::queued;
+    }
+    if (!seed.perf_per_car) { slot = -1; }
+    for (const unsigned part : bought_parts) {
+        if (count >= locations.size() || !governed(part) || part_sent(part, slot)) { continue; }
+        parts_to_send[count] = part;
+        locations[count] = seed.location_base + check_offset(part, slot).value_or(0);
+        count++;
+    }
+    if (!count) { return purchase_checks::queued; }
+    /* Held while offline, a check would be lost with the process, and the
+     * shop would sell the part again after a relaunch. */
+    if (!launch::seed_reached(launch::seed_level::sending)) { return purchase_checks::offline; }
+    if (!network::queue_checks(std::span(locations).first(count))) {
+        return purchase_checks::queue_full;
+    }
+    career::pending_checks().add(std::span(locations).first(count));
+    for (std::size_t i = 0; i < count; i++) {
+        const unsigned part = parts_to_send[i];
+        if (seed.perf_per_car) {
+            career::checks().mark_perf_car_sent(static_cast<unsigned>(slot), part);
+        }
+        else { career::checks().mark_perf_sent(part); }
+        log("perf: check part={} category={} level={} slot={} location={} price={} charged={} "
+            "parts={}",
+            part, g_perf.category[part], g_perf.level[part], slot, locations[i], price(part),
+            charged, bought_parts.size());
+    }
+    return purchase_checks::queued;
+}
+
+bool parts::in_career_shop() {
+    return peek_u32(game::game_mode_bits) == 1 && peek_u32(game::customize_car_mode) == 0;
+}
+
+bool parts::ap_governs_this_shop() {
+    return launch::seed().perf_on && shop_taken() && g_perf.map_ok && in_career_shop();
+}
+
+parts::part_in_shop parts::shop_view(unsigned part) {
+    part_in_shop in_shop;
+    if (!governed(part)) { return in_shop; }
+    if (launch::seed().perf_per_car) {
+        const int slot = active_slot();
+        if (slot < 0) {
+            in_shop.view = part_view::unkeyed;
+            return in_shop;
+        }
+        in_shop.slot = slot;
+    }
+    in_shop.view = part_sent(part, in_shop.slot) ? part_view::bought : part_view::for_sale;
+    return in_shop;
+}
+
+unsigned parts::price(unsigned part) {
+    if (part >= ids::catalogue_parts) { return 0; }
+    const unsigned record = read_u32(game::part_records + part * 4);
+    if (!pointer_ok(record)) { return 0; }
+
+    const unsigned shipped_price = read_u32(record + part_record::price);
+    return shipped_price == unreadable_u32 ? 0 : shipped_price;
 }
 
 /* The map is built once the engine has parsed bin34A15; the grant is an OR

@@ -8,6 +8,7 @@
  * ours can drift.
  */
 #include "career/location_checks.h"
+#include "career/pending_part_checks.h"
 #include "career/race_unlocks.h"
 #include "career/races.h"
 #include "career/received_items.h"
@@ -610,4 +611,30 @@ void career::on_checked_locations(std::span<const long long> location_ids) noexc
 
     log("checked: server count={} races={} latches={} newly_set={} foreign={}", count, races,
         latches, newly_set, skipped);
+    pending_checks().confirm(location_ids);
+}
+
+void career::resume_pending_part_checks(std::string_view seed_folder) {
+    std::array<long long, pending_part_checks::capacity> held{};
+    pending_checks().load(seed_folder);
+
+    /* Before release the shop cannot have sent one: a latch set now is the
+     * server's checked list. */
+    const std::size_t count = pending_checks().copy(held);
+    std::array<long long, pending_part_checks::capacity> confirmed{};
+    std::size_t confirmed_count = 0;
+    for (const long long location : std::span(held).first(count)) {
+        const ids::location_key key =
+            ids::classify_location(location - launch::seed().location_base);
+        const bool listed =
+            (key.kind == ids::location_kind::perf && g_checks.perf_sent(key.part)) ||
+            (key.kind == ids::location_kind::perf_car &&
+             g_checks.perf_car_sent(key.slot, key.part));
+        if (listed) { confirmed[confirmed_count++] = location; }
+    }
+    pending_checks().confirm(std::span(confirmed).first(confirmed_count));
+
+    const std::size_t left = pending_checks().copy(held);
+    const bool queued = network::queue_checks(std::span(held).first(left));
+    log("pending: resumed count={} queued={:d}", left, queued);
 }

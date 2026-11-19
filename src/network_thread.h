@@ -167,14 +167,19 @@ namespace career {
  * appends (career/received_items.cpp). */
 void on_items(std::span<const long long> item_ids, int first_index) noexcept;
 /* Locations the server has as checked (Connected, then each RoomUpdate, our own sends included).
- * Sets the send latches; a race's latch is set on the game thread once the .APUNLOCK is loaded.
- * Never changes the career: a new profile in the same seed sends each check again. After
- * on_slot_data() (career/location_checks.cpp). */
+ * Sets the send latches and confirms the pending part checks; a race's latch is set on the game
+ * thread once the .APUNLOCK is loaded. Never changes the career: a new profile in the same seed
+ * sends each check again. After on_slot_data() (career/location_checks.cpp). */
 void on_checked_locations(std::span<const long long> location_ids) noexcept;
 /* Every location the room has for this slot (missing plus checked), so the finale banner and the
  * stage-exit sweep touch only checks that exist. After on_slot_data()
  * (career/location_checks.cpp). */
 void on_room_locations(std::span<const long long> location_ids) noexcept;
+/* The part checks queued but not yet on the server's checked list, into `out` (as many as fit);
+ * how many. Queued again on every connect (career/pending_part_checks.cpp). */
+std::size_t pending_part_locations(std::span<long long> out) noexcept;
+/* The most pending_part_locations() can hold: one per part per garage slot. */
+inline constexpr std::size_t pending_part_locations_max = 68 * 5;
 } // namespace career
 
 namespace hud {

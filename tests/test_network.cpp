@@ -42,6 +42,7 @@ void career::on_checked_locations(std::span<const long long> location_ids) noexc
     g_checked_calls.emplace_back(location_ids.begin(), location_ids.end());
 }
 void career::on_room_locations(std::span<const long long>) noexcept {}
+std::size_t career::pending_part_locations(std::span<long long>) noexcept { return 0; }
 void hud::on_notice(network::notice_kind, std::string_view, std::string_view, long long) noexcept {}
 
 /* ---- the server's side -------------------------------------------------------------------
