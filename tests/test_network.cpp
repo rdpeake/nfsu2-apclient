@@ -44,6 +44,9 @@ void career::on_checked_locations(std::span<const long long> location_ids) noexc
 void career::on_room_locations(std::span<const long long>) noexcept {}
 std::size_t career::pending_part_locations(std::span<long long>) noexcept { return 0; }
 void hud::on_notice(network::notice_kind, std::string_view, std::string_view, long long) noexcept {}
+std::size_t trackers::stored_key_name(int, int, int, std::span<char>) noexcept { return 0; }
+bool trackers::take_stored(int, unsigned &, std::span<char>) noexcept { return false; }
+bool trackers::take_bounce(std::span<char>) noexcept { return false; }
 
 /* ---- the server's side -------------------------------------------------------------------
  * APClient::onmessage is private; an explicit instantiation may name it, and hands it out

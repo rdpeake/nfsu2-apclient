@@ -16,6 +16,7 @@
  *           thread sends
  *   player sees and picks: banner notices, pin banners,  hud/
  *           the shared-pin chooser
+ *   the career published for trackers                    trackers/
  *   memory, log, fixed text: used everywhere             core/
  *   every address, id, wait and pace, with its unit      lookup/
  */

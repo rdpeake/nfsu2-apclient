@@ -15,6 +15,7 @@
 #include "career/races.h"
 #include "career/received_items.h"
 #include "launch/connection.h"
+#include "trackers/trackers.h"
 #include "lookup/game_addresses.h"
 #include "lookup/timing.h"
 #include "hud/hud.h"
@@ -132,7 +133,10 @@ void frame_tick_work() {
     career::apply_stage_goals();
     career::apply_item_batch();
     career::cash_grant_tick();
-    if (career::check_poll_tick()) { g_hook.level = decide_level(); }
+    if (career::check_poll_tick()) {
+        g_hook.level = decide_level();
+        trackers::poll();
+    }
     career::career_refresh_tick();
 }
 

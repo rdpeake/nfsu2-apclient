@@ -148,7 +148,7 @@ echo "import audit: ok"
 #     may hold the CRT heap's lock; a frame must not fail on a full heap;
 #   - a libstdc++ or runtime symbol outside the allowed set below.
 # The frame path is everything the frame hook and the shop hooks call:
-# src/frame_hook.cpp, core/, hud/, career/, parts/, settings.cpp,
+# src/frame_hook.cpp, core/, hud/, career/, parts/, trackers/, settings.cpp,
 # and launch/connection.cpp, connect_window.cpp and slot_data.cpp. The rest
 # of launch/ and main.cpp run before the first frame or on their own threads.
 # Of network_thread.o, the network:: functions frame-path objects call are
@@ -164,7 +164,7 @@ done < "$OBJ/game_objects.txt"
 [ "$bad" = 0 ] || { echo "! static-initialiser audit FAILED"; exit 1; }
 echo "static-initialiser audit: ok (no game-side object has one)"
 
-FRAME_PATH="frame_hook settings connection connect_window slot_data $(for d in core hud career parts; do
+FRAME_PATH="frame_hook settings connection connect_window slot_data $(for d in core hud career parts trackers; do
     for f in src/$d/*.cpp; do basename "$f" .cpp; done; done)"
 HEAP='^_?(_Znw|_Zna|malloc$|calloc$|realloc$|_?_?cxa_atexit$|atexit$|_onexit$)'
 # log.o and fixed_text.o hold std::format's engine, whose floating-point and

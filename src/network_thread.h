@@ -94,11 +94,22 @@ enum class notice_kind { received = 1, sent, hint, goal, server, game };
  * full. */
 inline constexpr std::size_t check_queue_capacity = 2048;
 
+/* The trackers' stored keys, numbered 0..tracker_keys-1, and the most one key's JSON or one bounce
+ * holds, NUL included. */
+inline constexpr int tracker_keys = 3;
+inline constexpr std::size_t tracker_text_max = 2048;
+
 /* The window's "checks sent n/m": the server's checked and total locations for this slot; 0/0 until
  * connected. */
 struct check_counts {
     int checked = 0;
     int locations = 0;
+};
+/* Set packets sent, Set replies seen, Bounce packets sent. */
+struct publish_counts {
+    unsigned sets = 0;
+    unsigned acknowledged = 0;
+    unsigned bounces = 0;
 };
 
 /* The status detail of a build without the client half. */
@@ -122,6 +133,7 @@ bool queue_checks(std::span<const long long> location_ids) noexcept;
 void queue_goal() noexcept;
 /* Any thread. */
 check_counts counts() noexcept;
+publish_counts tracker_publish_counts() noexcept;
 /* This binary contains the client half; false for the stub build. */
 bool available() noexcept;
 
@@ -187,5 +199,17 @@ namespace hud {
 void on_notice(network::notice_kind kind, std::string_view text, std::string_view who,
                long long item_id) noexcept;
 } // namespace hud
+
+namespace trackers {
+/* The room's data storage name of tracker key `key`, NUL-terminated into `out`; its length, 0 for
+ * an unknown key (trackers/tracker_publish.cpp). */
+std::size_t stored_key_name(int team, int slot, int key, std::span<char> out) noexcept;
+/* The latest JSON of tracker key `key` into `out` when its version differs from `sent_version`,
+ * which it updates; false when it does not. A connection starts at 0, so every value is set
+ * again. */
+bool take_stored(int key, unsigned &sent_version, std::span<char> out) noexcept;
+/* The oldest waiting bounce's JSON into `out`; false when none waits. */
+bool take_bounce(std::span<char> out) noexcept;
+} // namespace trackers
 
 #endif /* NFSU2_AP_NETWORK_THREAD_H */

@@ -197,6 +197,11 @@ struct client_state {
     std::set<int64_t> checks_sent_this_process;
     int next_item_index = 0;
     std::set<int64_t> room_locations;
+    /* Client thread only: each tracker key's name on this connection, the
+     * version of its value sent on it, and whether the server has it. */
+    char stored_name[network::tracker_keys][64] = {};
+    unsigned stored_sent_version[network::tracker_keys] = {};
+    bool stored_acknowledged[network::tracker_keys] = {};
 };
 
 /* Written by the first network::start(), before the client thread exists. */
@@ -216,6 +221,7 @@ constinit std::atomic<bool> g_started{false};
 constinit std::atomic<bool> g_goal_reached{false};
 constinit std::atomic<bool> g_goal_pending{false};
 constinit std::atomic<int> g_checked_count{0}, g_location_count{0};
+constinit std::atomic<unsigned> g_sets_sent{0}, g_set_replies{0}, g_bounces_sent{0};
 
 size_t checks_queued_count() { return state().checks_held.size() + g_checks_queued.size(); }
 
@@ -390,6 +396,63 @@ void send_locations(const std::set<int64_t> &locations, const char *why) {
     std::list<int64_t> sending(locations.begin(), locations.end());
     log_printf("client: sending count=%lu why=%s", static_cast<unsigned long>(sending.size()), why);
     client.ap->LocationChecks(sending);
+}
+
+/* ---- the trackers' state ------------------------------------------------ */
+/* Bounces go to our own slot only; while the room cannot take them they are
+ * dropped, since a position or a split is stale by the next connect. */
+void publish_tracker_state(bool room_is_ours) {
+    client_state &client = state();
+    static char text[network::tracker_text_max];
+    while (trackers::take_bounce(text)) {
+        if (!room_is_ours) { continue; }
+        const nlohmann::json data = nlohmann::json::parse(text, nullptr, false);
+        if (data.is_discarded()) {
+            log_printf("bounce: ! refused why=not-json text=%.200s", text);
+            continue;
+        }
+        client.ap->Bounce(data, {}, {client.ap->get_player_number()});
+        g_bounces_sent++;
+    }
+    if (!room_is_ours) { return; }
+    for (int key = 0; key < network::tracker_keys; key++) {
+        if (!trackers::take_stored(key, client.stored_sent_version[key], text)) { continue; }
+        const nlohmann::json value = nlohmann::json::parse(text, nullptr, false);
+        if (value.is_discarded()) {
+            log_printf("publish: ! refused key=%s why=not-json text=%.300s",
+                       client.stored_name[key], text);
+            continue;
+        }
+        client.ap->Set(client.stored_name[key], nlohmann::json::object(), true,
+                       {{"replace", value}});
+        g_sets_sent++;
+    }
+}
+
+/* Logged once per key per connection: the server has the value. */
+void on_set_reply(const nlohmann::json &reply) {
+    client_state &client = state();
+    g_set_replies++;
+    const std::string key = reply.value("key", std::string());
+    for (int stored = 0; stored < network::tracker_keys; stored++) {
+        if (key != client.stored_name[stored] || client.stored_acknowledged[stored]) { continue; }
+        client.stored_acknowledged[stored] = true;
+        log_printf("publish: set key=%s ack=1", client.stored_name[stored]);
+    }
+}
+
+/* Our own bounces come back to every client of the slot, this one too. */
+void on_bounced(const nlohmann::json &packet) {
+    static unsigned ignored;
+    const auto data = packet.find("data");
+    if (data == packet.end() || !data->is_object()) { return; }
+    const auto type = data->find("type");
+    if (type == data->end() || !type->is_string() ||
+        type->get<std::string>().compare(0, 6, "nfsu2_") != 0) {
+        return;
+    }
+    ignored++;
+    if (ignored == 1) { log_printf("bounce: echo-ignored"); }
 }
 
 /* ---- PrintJSON -> banner notices ------------------------------------------
@@ -567,6 +630,13 @@ bool make_client() {
         }
 
         client.ap->StatusUpdate(APClient::ClientStatus::PLAYING);
+        for (int key = 0; key < network::tracker_keys; key++) {
+            trackers::stored_key_name(client.ap->get_team_number(), client.ap->get_player_number(),
+                                      key, client.stored_name[key]);
+            client.stored_sent_version[key] = 0;
+            client.stored_acknowledged[key] = false;
+        }
+        log_printf("publish: reset keys=%d", network::tracker_keys);
         /* The room may be fresh, or the first send died with the socket. */
         if (g_goal_reached.load()) { g_goal_pending.store(true); }
     });
@@ -603,6 +673,8 @@ bool make_client() {
     });
     client.ap->set_print_json_handler(
         std::function<void(const APClient::PrintJSONArgs &)>(on_print));
+    client.ap->set_set_reply_handler(std::function<void(const nlohmann::json &)>(on_set_reply));
+    client.ap->set_bounced_handler(on_bounced);
     return true;
 }
 
@@ -640,6 +712,7 @@ void client_main() {
                 log_printf("client: sending goal status=30");
                 client.ap->StatusUpdate(APClient::ClientStatus::GOAL);
             }
+            publish_tracker_state(room_is_ours);
             client.ap->poll();
             throws = 0;
         }
@@ -685,6 +758,14 @@ void client_thread() noexcept {
 } /* namespace */
 
 bool network::available() noexcept { return true; }
+
+network::publish_counts network::tracker_publish_counts() noexcept {
+    publish_counts counts;
+    counts.sets = g_sets_sent.load();
+    counts.acknowledged = g_set_replies.load();
+    counts.bounces = g_bounces_sent.load();
+    return counts;
+}
 
 bool network::start(std::string_view uri, std::string_view slot,
                     std::string_view password) noexcept {
@@ -776,5 +857,6 @@ bool network::queue_checks(std::span<const long long>) noexcept { return false; 
 void network::queue_goal() noexcept {}
 void network::stop() noexcept {}
 network::check_counts network::counts() noexcept { return {}; }
+network::publish_counts network::tracker_publish_counts() noexcept { return {}; }
 
 #endif
