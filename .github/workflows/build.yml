@@ -1,0 +1,52 @@
+name: build
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the cross-compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            g++-mingw-w64-i686 gcc-mingw-w64-i686 binutils-mingw-w64-i686 perl make
+
+      - name: Cache third_party
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: third-party-${{ hashFiles('fetch_ap_deps.sh', 'patches/**') }}
+
+      - name: Fetch dependencies (with OpenSSL)
+        run: ./fetch_ap_deps.sh
+
+      - name: The vendored header matches the published reference
+        run: tools/sync_reference.sh --check
+
+      - name: Host tests
+        run: tests/run.sh
+
+      - name: Build (TLS, the shipped build) and audit imports
+        run: ./build_ap.sh
+
+      - name: Build the diagnostic variant
+        run: |
+          mkdir -p dist
+          cp nfsu2_ap.asi nfsu2_ap.debug.dll dist/
+          ./build_ap.sh --diag
+          mv dist/nfsu2_ap.asi dist/nfsu2_ap.debug.dll .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nfsu2_ap
+          path: |
+            nfsu2_ap.asi
+            nfsu2_ap.debug.dll
+            nfsu2_ap.ini
+            THIRD_PARTY_LICENSES
+            LICENSE
