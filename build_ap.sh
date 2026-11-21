@@ -257,3 +257,12 @@ echo "runtime-symbol audit: ok ($used references, all std::format's engine in $F
 # DllMain must be ours, with C linkage, or libmingw32's empty one is linked.
 "$NM" "$OBJ/main.o" | grep -q ' T _DllMain@12$' || { echo "! main.o does not define _DllMain@12"; exit 1; }
 echo "DllMain audit: ok"
+
+# The shipped asi names no folder of the machine that built it.
+STRINGS=${STRINGS:-i686-w64-mingw32-strings}
+command -v "$STRINGS" >/dev/null 2>&1 || STRINGS=strings
+paths=$({ "$STRINGS" -a -n 4 nfsu2_ap.asi
+          "$STRINGS" -a -n 4 -e l nfsu2_ap.asi; } \
+        | grep -F -e "$PWD" -e "$HOME" -e /home/ -e /mnt/ -e /Users/ -e '\Users\' -e :/Users -e /tmp/ || true)
+[ -z "$paths" ] || { echo "! embedded-path audit FAILED: $paths"; exit 1; }
+echo "embedded-path audit: ok"

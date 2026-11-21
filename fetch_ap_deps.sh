@@ -123,6 +123,13 @@ echo "  zlib $ZLIB_VER (static)"
 # ---- TLS ---------------------------------------------------------------
 # asio's TLS layer includes <openssl/ssl.h> directly, so with websocketpp as
 # the websocket layer OpenSSL is the TLS library. Static, no asm, no tests.
+# OpenSSL compiles its prefix and openssldir into the library, so both name
+# OpenSSL's own admin-only Windows folders instead of the build tree. Nothing
+# loads from them: no config autoload, no engines, no provider modules, no DSO.
+# The client verifies against the Windows certificate store. Configure takes
+# "C:/..." as relative, so OPENSSLDIR is set on make's command line.
+OPENSSL_PREFIX="C:/Program Files (x86)/OpenSSL"
+OPENSSL_DIR="C:/Program Files (x86)/Common Files/SSL"
 if [ "$WITH_OPENSSL" = 1 ]; then
     if [ ! -f openssl-install/lib/libssl.a ]; then
         if [ ! -d openssl ]; then
@@ -134,9 +141,13 @@ if [ "$WITH_OPENSSL" = 1 ]; then
         ( cd openssl \
           && ./Configure mingw --cross-compile-prefix=i686-w64-mingw32- \
                  no-shared no-asm no-tests no-legacy \
-                 --prefix="$PWD/../openssl-install" \
-          && make -j4 build_libs && make install_dev ) >openssl-build.log 2>&1 \
+                 no-autoload-config no-engine no-module no-dso \
+                 --prefix="$OPENSSL_PREFIX" \
+          && make -j4 build_libs OPENSSLDIR="$OPENSSL_DIR" ) >openssl-build.log 2>&1 \
           || { echo "! OpenSSL build failed - see third_party/openssl-build.log" >&2; exit 1; }
+        mkdir -p openssl-install/include openssl-install/lib
+        cp -R openssl/include/openssl openssl-install/include/
+        cp openssl/libssl.a openssl/libcrypto.a openssl-install/lib/
     fi
     echo "  openssl $OPENSSL_VER (static)"
 fi
