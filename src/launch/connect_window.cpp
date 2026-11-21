@@ -199,14 +199,12 @@ void read_fields(HWND window) {
 }
 
 /* The host and slot that connected, into nfsu2_ap.ini, so the next launch
- * starts with them. The password is never saved: a password key left by an
- * older client is removed. */
+ * starts with them. The password is never saved. */
 void save_fields() {
     const login_fields &fields = g_window.fields;
     const char *ini = module().ini_path;
     const bool saved = WritePrivateProfileStringA("ap", "host", fields.login.host, ini) &&
-                       WritePrivateProfileStringA("ap", "slot", fields.login.slot, ini) &&
-                       WritePrivateProfileStringA("ap", "password", nullptr, ini);
+                       WritePrivateProfileStringA("ap", "slot", fields.login.slot, ini);
     if (saved) { log("config: saved file={}", ini); }
     else { log("config: ! not-saved error={} file={}", GetLastError(), ini); }
 }

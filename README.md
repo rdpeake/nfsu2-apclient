@@ -105,16 +105,13 @@ All keys are in `[ap]`; the file next to the `.asi` documents each one.
 | key | default | |
 |---|---|---|
 | `host`, `slot` | | the room; pre-fill the window, and are saved on a successful connect |
-| `guest_tick` | `1` | allow `nfsu2_dbg.asi` to share the frame hook |
+| `guest_tick` | `1` | allow another mod to share the frame hook |
 | `menu_popup` | `0` | outside free roam, show banner notices in a menu dialog instead of keeping them |
 | `stage_finale_banner` | `1` | at a stage's final race pin, list the checks still open |
 | `race_name_banner` | `1` | show the seed's name for each race pin |
 
 The seed's bundle and save folder are not settings: they come from the room
-after connecting, so `seed`, `globalb`, `globalb_lzc`, `save_leaf` and
-`timeout_ms` lines from older installs are ignored. The password is never
-saved in the file: a `password` line from an older install is ignored and
-removed on the next successful connect.
+after connecting. The password is never saved in the file.
 
 Beside the `.asi`, `nfsu2_ap.uuid` holds this machine's client id. Names of
 items, locations and players come from the room's data package, cached in
@@ -239,8 +236,8 @@ patches/        applied by fetch_ap_deps.sh: websocketpp-cxx20.patch (websocketp
 ### The guest-tick exports (a stable interface)
 
 `nfsu2_ap.asi` owns the game's per-frame hook site and exports functions so
-another mod, the debug overlay `nfsu2_dbg.asi`, can run on the same tick
-instead of competing for it. The contract is at the top of `src/frame_hook.cpp`.
+another mod can run on the same tick instead of competing for it. The contract
+is at the top of `src/frame_hook.cpp`.
 
 ### Contracts with the apworld
 
