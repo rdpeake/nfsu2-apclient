@@ -183,6 +183,17 @@ inline constexpr auto owned_bits = NFSU2_N_CARPARTS_OWNED_BITS;
 
 } // namespace game::car
 
+/* The car types, CarTypeInfo[46]. */
+namespace game::car_type {
+inline constexpr auto table = NFSU2_CARTYPE_ARRAY_PTR; /* -> the first */
+inline constexpr auto count = NFSU2_N_CAR_TYPES;
+inline constexpr auto stride = NFSU2_CAR_TYPE_STRIDE;
+inline constexpr auto name_hash = NFSU2_O_CARTYPE_NAMEHASH; /* == a career car's name hash */
+/* u8: non-zero = an SUV; the SUV-race admission reads it (0x005037F0) */
+inline constexpr unsigned is_suv = 0x88Au;
+
+} // namespace game::car_type
+
 /* The frontend car instance and its parts block. */
 namespace game::frontend {
 inline constexpr auto instance = NFSU2_O_MENUCAR_10; /* its +0x00 carTypeIndex is -1 with no car */
@@ -251,6 +262,9 @@ inline constexpr auto folder_nonempty = NFSU2_O_SAVE_DEVICE_NONEMPTY;
 namespace game::fn {
 inline constexpr auto career_refresh = NFSU2_FN_CAREER_REFRESH;
 inline constexpr auto drop_icon_cache = NFSU2_FN_DROP_ICON_CACHE;
+/* float fastcall(Career *): the active career car's visual star rating, 0..10; the showcase
+ * offer 0x005331C0 and Career::OnShowcaseDone 0x00541210 call it */
+inline constexpr unsigned visual_rating = 0x00528410u;
 inline constexpr auto buy_part = NFSU2_FN_BUY_PART;                  /* one part: charge + own */
 inline constexpr auto buy_package = NFSU2_FN_BUY_PACKAGE;            /* thiscall(self, group) */
 inline constexpr auto install_part = NFSU2_FN_INSTALL_ONE;           /* installs one part */

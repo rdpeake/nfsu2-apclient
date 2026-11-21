@@ -86,6 +86,13 @@ stored_text stored_json(stored_key key, const poll_reading &reading, const publi
         append_number_or_null(out, ",\"nbh\":", state.neighbourhood != 0, state.neighbourhood);
         append_number_or_null(out, ",\"race\":", live.race >= 0, live.race);
         append_number_or_null(out, ",\"car\":", live.has_car, live.car);
+        if (live.star_hundredths) {
+            out.append(",\"stars\":{}.{:02}", *live.star_hundredths / 100,
+                       *live.star_hundredths % 100);
+        }
+        else { out.append(",\"stars\":null"); }
+        if (live.suv) { out.append(",\"suv\":{}", *live.suv ? "true" : "false"); }
+        else { out.append(",\"suv\":null"); }
         out.append(",\"cash\":{}}}", live.cash);
     }
     return out;

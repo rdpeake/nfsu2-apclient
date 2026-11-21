@@ -27,6 +27,7 @@
 
 namespace trackers {
 
+using core::game_function;
 using core::log;
 using core::peek_f32;
 using core::peek_s8;
@@ -38,6 +39,7 @@ using core::read_field_u32;
 using core::read_u32;
 using core::readable;
 namespace car = game::car;
+namespace car_type = game::car_type;
 namespace career_stage = game::career_stage;
 namespace marker_processor = game::marker_processor;
 namespace racer_status = game::racer_status;
@@ -67,6 +69,9 @@ struct publisher {
     unsigned summary_said = 0;
     unsigned position_logged_tick = 0;
     std::array<bool, career::max_races> on_offer{};
+    /* The car's rating as last read in free roam or a career menu, held through races and
+     * loading. */
+    std::optional<int> star_hundredths;
 };
 constinit publisher g_publisher;
 
@@ -249,6 +254,30 @@ void read_racer(race_reading &r, unsigned car, unsigned session, int current_rac
     }
 }
 
+/* The active career car's visual star rating in hundredths, as the game computes it; none
+ * outside 0..10. Game thread only. */
+std::optional<int> read_star_hundredths() {
+    using visual_rating = float __attribute__((fastcall)) (unsigned);
+    const float stars = game_function<visual_rating>(game::fn::visual_rating)(game::player_career);
+    if (!(stars >= 0.0f && stars <= 10.0f)) { return std::nullopt; }
+    return static_cast<int>(stars * 100.0f + 0.5f);
+}
+
+/* Whether the car type named `name_hash` is an SUV; none when no car type has that name. */
+std::optional<bool> car_is_suv(unsigned name_hash) {
+    const unsigned types = read_u32(car_type::table);
+    if (!pointer_ok(types) || !readable(types, car_type::count * car_type::stride)) {
+        return std::nullopt;
+    }
+    for (unsigned index = 0; index < car_type::count; index++) {
+        const unsigned type = types + index * car_type::stride;
+        if (peek_u32(type + car_type::name_hash) == name_hash) {
+            return peek_u8(type + car_type::is_suv) != 0;
+        }
+    }
+    return std::nullopt;
+}
+
 /* The player: what they are doing, where, in which car and with what cash
  * (when the stored values are read), the car's position, and their racer.
  * The neighbourhood is updated only in career free roam; a polygon whose hash
@@ -280,10 +309,22 @@ void read_player(poll_reading &reading, bool awaiting_end) {
                 read_field_u32(read_field_u32(markers, marker_processor::neighbourhood),
                                marker_processor::marker_hash);
         }
-        if (slot >= 0) {
+        const unsigned record = slot >= 0 ? game::car_collection + car::records +
+                                                static_cast<unsigned>(slot) * car::stride
+                                          : 0;
+        const bool occupied = record && peek_u8(record + car::has_car) == 1;
+        if (!occupied || live.activity == player_activity::menu) {
+            g_publisher.star_hundredths = {};
+        }
+        else if (live.activity == player_activity::free_roam ||
+                 live.activity == player_activity::front_end) {
+            g_publisher.star_hundredths = read_star_hundredths();
+        }
+        if (record) {
             live.has_car = true;
-            live.car = peek_u32(game::car_collection + car::records +
-                                static_cast<unsigned>(slot) * car::stride + car::name);
+            live.car = peek_u32(record + car::name);
+            live.star_hundredths = g_publisher.star_hundredths;
+            live.suv = car_is_suv(live.car);
         }
         live.cash = static_cast<int>(peek_u32(game::player_cash));
     }

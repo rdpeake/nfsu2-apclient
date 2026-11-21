@@ -352,7 +352,14 @@ The JSON shapes are listed in `src/trackers/tracker_state.h`.
   first one after a profile load.
 - `race`: the race in progress, else `null`.
 - `car`: the active car's name hash (the apworld's `items.json`
-  `cars.items[].key_hash`; its `is_suv` says whether it is an SUV), or `null`.
+  `cars.items[].key_hash`), or `null`.
+- `stars`: the active car's visual star rating, 0.00..10.00, a JSON number
+  with two decimals, as the game computes it for the DVD offers and shows in
+  the visual shops (fitted parts only, not a shop preview). Read in free roam
+  and career menus, held through races and loading; `null` with no car or
+  outside the career.
+- `suv`: `true` when the active car is an SUV (the game's SUV-race test),
+  `false` when not, `null` with no car.
 - `cash`: the player's money.
 
 ### Bounces

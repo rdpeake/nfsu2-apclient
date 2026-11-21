@@ -761,6 +761,8 @@ static trackers::poll_reading tracker_reading_career(void) {
     reading.live.race = -1;
     reading.live.has_car = 1;
     reading.live.car = 0x2D7C9B5Du;
+    reading.live.star_hundredths = 139;
+    reading.live.suv = false;
     reading.live.cash = 12000;
     return reading;
 }
@@ -795,13 +797,15 @@ static void test_tracker_keys_and_shapes(void) {
           "offers %s", state.value(trackers::stored_key::offers).text.c_str());
     CHECK(!strcmp(state.value(trackers::stored_key::live).text.c_str(),
                   "{\"act\":\"free_roam\",\"nbh\":2371613601,\"race\":null,\"car\":763140957,"
-                  "\"cash\":12000}"),
+                  "\"stars\":1.39,\"suv\":false,\"cash\":12000}"),
           "live %s", state.value(trackers::stored_key::live).text.c_str());
 
     reading.offers.blocked = "a D-Day step is active";
     reading.live.activity = trackers::player_activity::front_end;
     reading.live.neighbourhood = 0;
     reading.live.has_car = 0;
+    reading.live.star_hundredths = std::nullopt;
+    reading.live.suv = std::nullopt;
     reading.live.race = 7;
     reading.now += timing::stored_compare_ms;
     trackers::step(state, reading, output);
@@ -812,10 +816,11 @@ static void test_tracker_keys_and_shapes(void) {
         !strcmp(state.value(trackers::stored_key::offers).text.c_str(),
                 "{\"offered\":[12,40],\"unoffered\":[33],\"blocked\":\"a D-Day step is active\"}"),
         "blocked %s", state.value(trackers::stored_key::offers).text.c_str());
-    CHECK(!strcmp(
-              state.value(trackers::stored_key::live).text.c_str(),
-              "{\"act\":\"front_end\",\"nbh\":2371613601,\"race\":7,\"car\":null,\"cash\":12000}"),
-          "live nulls %s", state.value(trackers::stored_key::live).text.c_str());
+    CHECK(
+        !strcmp(state.value(trackers::stored_key::live).text.c_str(),
+                "{\"act\":\"front_end\",\"nbh\":2371613601,\"race\":7,\"car\":null,\"stars\":null,"
+                "\"suv\":null,\"cash\":12000}"),
+        "live nulls %s", state.value(trackers::stored_key::live).text.c_str());
 
     /* Read and compared at most once a second: the change waits for the next comparison. */
     reading.live.cash = 13000;
@@ -831,6 +836,49 @@ static void test_tracker_keys_and_shapes(void) {
     CHECK(output.changed(trackers::stored_key::live) &&
               strstr(state.value(trackers::stored_key::live).text.c_str(), "\"cash\":13000"),
           "live after the second");
+}
+
+/* The live key's rating goes out with two decimals from hundredths, the SUV flag as a JSON bool. */
+static void test_tracker_live_car_rating(void) {
+    struct rating_case {
+        int hundredths;
+        const char *json;
+    };
+    static const rating_case cases[] = {{0, "\"stars\":0.00,"},
+                                        {5, "\"stars\":0.05,"},
+                                        {139, "\"stars\":1.39,"},
+                                        {302, "\"stars\":3.02,"},
+                                        {1000, "\"stars\":10.00,"}};
+    for (const rating_case &rating : cases) {
+        static trackers::publish_state state;
+        state = {};
+        trackers::poll_reading reading = tracker_reading_career();
+        trackers::step_output output;
+        reading.live.star_hundredths = rating.hundredths;
+        reading.live.suv = true;
+        trackers::step(state, reading, output);
+        const char *live = state.value(trackers::stored_key::live).text.c_str();
+        CHECK(strstr(live, rating.json) && strstr(live, "\"suv\":true,"), "rating %d %s",
+              rating.hundredths, live);
+    }
+
+    static trackers::publish_state state;
+    trackers::poll_reading reading = tracker_reading_career();
+    trackers::step_output output;
+    trackers::step(state, reading, output);
+    reading.live.star_hundredths = 140;
+    reading.now += timing::stored_compare_ms;
+    trackers::step(state, reading, output);
+    CHECK(output.changed(trackers::stored_key::live) &&
+              strstr(state.value(trackers::stored_key::live).text.c_str(), "\"stars\":1.40,"),
+          "a rating change changes the live key %s",
+          state.value(trackers::stored_key::live).text.c_str());
+    reading.live.suv = true;
+    reading.now += timing::stored_compare_ms;
+    trackers::step(state, reading, output);
+    CHECK(output.changed(trackers::stored_key::live) &&
+              strstr(state.value(trackers::stored_key::live).text.c_str(), "\"suv\":true,"),
+          "an SUV change changes the live key");
 }
 
 static void test_tracker_gating_and_reconnect(void) {
@@ -1536,6 +1584,7 @@ int main(void) {
     test_item_list();
     test_slot_data();
     test_tracker_keys_and_shapes();
+    test_tracker_live_car_rating();
     test_tracker_gating_and_reconnect();
     test_tracker_position();
     test_tracker_race();

@@ -7,7 +7,8 @@
  *                                "covers":{"S":[done,total]}}
  *   nfsu2_<team>_<slot>_offers  {"offered":[race...],"unoffered":[race...],"blocked":null|"reason"}
  *   nfsu2_<team>_<slot>_live    {"act":"menu"|"loading"|"free_roam"|"race"|"front_end",
- *                                "nbh":hash|null,"race":race|null,"car":hash|null,"cash":n}
+ *                                "nbh":hash|null,"race":race|null,"car":hash|null,
+ *                                "stars":n.nn|null,"suv":true|false|null,"cash":n}
  * Bounced to our own slot, never stored:
  *   {"type":"nfsu2_pos","p":[x,y,z],"h":degrees,"v":tenths of m/s}
  *   {"type":"nfsu2_race","phase":"start","race":r,"leg":n,"legs":n,"laps":n}
@@ -85,7 +86,9 @@ struct live_snapshot {
     unsigned neighbourhood = 0; /* career free roam, in a named polygon; 0 = none */
     int race = -1;              /* -1 = none */
     bool has_car = false;
-    unsigned car = 0; /* the car's name hash */
+    unsigned car = 0;                   /* the car's name hash */
+    std::optional<int> star_hundredths; /* its visual star rating, 0..1000 */
+    std::optional<bool> suv;            /* its car type is an SUV */
     int cash = 0;
 };
 
