@@ -40,7 +40,8 @@
 #   NDEBUG                      no apclientpp packet dumps
 # Link: -static-libgcc -static-libstdc++ so no runtime DLL ships beside the
 # game; --exclude-all-symbols because nothing links against this DLL (the three
-# guest exports in frame_hook.cpp are exported explicitly with dllexport).
+# guest exports in frame_hook.cpp are exported explicitly with dllexport);
+# --no-insert-timestamp so the same source links to the same bytes.
 set -e
 cd "$(dirname "$0")"
 
@@ -118,10 +119,11 @@ echo "=== src/network_thread.cpp (Archipelago side, C++) ==="
 
 echo "=== link ==="
 # shellcheck disable=SC2086
-"$CXX" -shared -m32 -static-libgcc -static-libstdc++ -Wl,--exclude-all-symbols \
+"$CXX" -shared -m32 -static-libgcc -static-libstdc++ -Wl,--exclude-all-symbols -Wl,--no-insert-timestamp \
        -o nfsu2_ap.debug.dll "$OBJ"/*.o \
        $SSL_LIBS $ZLIB_LIBS -lkernel32 -luser32 -lgdi32 -lws2_32
-"$OBJCOPY" --strip-all nfsu2_ap.debug.dll nfsu2_ap.asi
+# objcopy stamps the time it ran unless SOURCE_DATE_EPOCH names one.
+SOURCE_DATE_EPOCH=0 "$OBJCOPY" --strip-all nfsu2_ap.debug.dll nfsu2_ap.asi
 
 ls -l nfsu2_ap.debug.dll nfsu2_ap.asi
 echo "built nfsu2_ap.asi: TLS=$TLS diag=$DIAG client=$([ "$CLIENT" = 1 ] && echo present || echo STUB)"
