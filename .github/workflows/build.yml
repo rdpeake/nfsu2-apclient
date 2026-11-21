@@ -1,7 +1,9 @@
 name: build
 
+# Branches only: a tag push carries a commit its branch push already built.
 on:
   push:
+    branches: ["**"]
   pull_request:
 
 jobs:
