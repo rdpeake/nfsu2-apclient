@@ -46,10 +46,11 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID reserved) {
     career::forget_progression();
 
     core::log("");
-    core::log("startup: loaded pid={} module=\"{}\" client={} id_scheme=v{}/{} slot_data=v{}",
-              GetCurrentProcessId(), core::module().file,
-              network::available() ? "present" : "absent", network::id_scheme_version,
-              network::id_scheme_hash, network::slot_data_version);
+    core::log(
+        "startup: loaded version={} pid={} module=\"{}\" client={} id_scheme=v{}/{} slot_data=v{}",
+        core::client_version, GetCurrentProcessId(), core::module().file,
+        network::available() ? "present" : "absent", network::id_scheme_version,
+        network::id_scheme_hash, network::slot_data_version);
     settings::read_ini();
 #ifdef NFSU2_AP_DIAG
     core::log("startup: diagnostic-build perf_probe={:d} perf_takeover={:d}",

@@ -1,7 +1,7 @@
 /*
- * module.h - this .asi as it was loaded: its handle, its file, and the paths
- * beside it. Recorded once by DllMain before any other thread exists;
- * read-only after that, from any thread.
+ * module.h - this .asi as it was loaded: its version, its handle, its file,
+ * and the paths beside it. Recorded once by DllMain before any other thread
+ * exists; read-only after that, from any thread.
  */
 #ifndef NFSU2_AP_CORE_MODULE_H
 #define NFSU2_AP_CORE_MODULE_H
@@ -9,6 +9,9 @@
 #include <windows.h>
 
 namespace core {
+
+/* This client's release, as its tag names it (v0.1.0). */
+inline constexpr char client_version[] = "0.1.0";
 
 struct module_identity {
     HMODULE handle;
