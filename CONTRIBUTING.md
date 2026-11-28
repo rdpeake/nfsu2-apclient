@@ -58,7 +58,7 @@ A key keeps its meaning everywhere; a new fact is a new key.
 | `why` | the reason token |
 | `text` | text shown to the player, quoted |
 
-The events the e2e rig and log reviews rely on: `check: sent`, `goal: sent`,
+The events log reviews rely on: `check: sent`, `goal: sent`,
 `cash: paid`, `items: applied`, `items: batch`, `layout: verified`,
 `layout: ! refused`, `gate: released`, `frame: first-tick`,
 `checked: server`, `client: sending`, `slotdata: accepted`, `checks: held`.
