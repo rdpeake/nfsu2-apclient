@@ -81,10 +81,10 @@ constinit frame_hook_record g_hook;
 
 std::atomic<bool> &owed_flag(work owed) { return g_hook.owed[std::to_underlying(owed)]; }
 
-/* game::unlock_all_things opens every car at select, every cosmetic part and the parts
- * whose availability the shop does not narrow, whatever the room has sent,
- * so it is held at the game's own 0. ExtraOptions sets it (UnlockAllThings,
- * F5 by default); the player is told at most every timing::unlock_all_tell_ms. */
+/* game::unlock_all_things lists every performance part and level in a career shop (the game's
+ * predicates test it before our detours' narrowed mask), every visual part in shops and garage
+ * storage (which then sells them), the lot's two region cars, and Quick Race's tracks and cars.
+ * Held at 0 (ExtraOptions: UnlockAllThings, F5); told at most every timing::unlock_all_tell_ms. */
 void unlock_all_guard() {
     if (core::read_u8(game::unlock_all_things) <= 0) { return; }
     if (!core::write_u8("UnlockAllThings", game::unlock_all_things, 0,
