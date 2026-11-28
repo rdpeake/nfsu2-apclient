@@ -29,8 +29,15 @@ What it does in game:
 
 Supported game: retail `SPEED2.EXE`, SHA-256
 `f9dd86c054878ce6276beb07c1fd61874f7a1e4bf1f241b084c65b73e24168a7`, or that
-build made Large Address Aware. Every code site is verified byte for byte
-before it is patched; anything else is refused.
+build made Large Address Aware.
+
+- **Hooks and detours**: written only over the bytes the game ships; anything
+  else is refused.
+- **Shop vtable slots**: written only over the shipped value; some slots also
+  over a pointer into a module whose file name contains `unlimiter`.
+- **Launch operands** (the bundle names and the save folder): written without
+  a compare first.
+- **Every write**: read back; a write that does not read back is a failure.
 
 ## For players
 
