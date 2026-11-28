@@ -50,8 +50,7 @@ You need nothing from this repository: the apworld's installer downloads
    time, pick the game folder if asked. The installer checks `SPEED2.EXE`,
    installs ThirteenAG's Ultimate ASI Loader if you have none, puts
    `nfsu2_ap.asi` in the game's `scripts\` folder, builds your seed's career
-   bundle, writes `scripts\nfsu2_ap.ini` and starts the game. On Linux under
-   Wine, start `SPEED2.EXE` yourself.
+   bundle, writes `scripts\nfsu2_ap.ini` and starts the game.
 5. A login window holds the game. Fill in **Host** (your room's address, for
    example `archipelago.gg:38281`, or `localhost:38281` for a room on this
    machine), **Slot** (your player name) and **Password** (if the room has
