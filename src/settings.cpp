@@ -38,7 +38,7 @@ void settings::read_ini() {
     GetPrivateProfileStringA("ap", "host", "archipelago.gg:38281", login.host, sizeof login.host,
                              file);
     GetPrivateProfileStringA("ap", "slot", "", login.slot, sizeof login.slot, file);
-    /* The password lives in memory only; the window removes this key. */
+    /* The password lives in memory only; a password key is reported, never used. */
     if (GetPrivateProfileStringA("ap", "password", "", value, sizeof value, file)) {
         core::log("config: ignored key=password");
     }
